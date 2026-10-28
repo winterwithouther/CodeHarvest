@@ -1,7 +1,7 @@
 print("[CodeHarvest] Starting server...")
 
-local FarmService = require(script.Services.FarmService)
+local ServiceLoader = require(script.ServiceLoader)
 
-FarmService:Init()
+ServiceLoader:Init(script.Services)
 
 print("[CodeHarvest] Server initialization complete!")
