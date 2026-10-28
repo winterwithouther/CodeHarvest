@@ -1,0 +1,18 @@
+# Generated Rojo files
+sourcemap.json
+*.rbxl.lock
+
+# Roblox Studio temporary files
+*.rbxlx.lock
+*.rbxm.lock
+
+# Editor files
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
