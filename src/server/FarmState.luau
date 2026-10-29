@@ -12,6 +12,10 @@ local GridUtils = require(
     ReplicatedStorage.Shared.Utils.GridUtils
 )
 
+local CropConfig = require(
+    ReplicatedStorage.Shared.Config.CropConfig
+)
+
 local FarmState = {}
 FarmState.__index = FarmState
 
@@ -77,6 +81,60 @@ function FarmState:SetTileState(
     end
 
     tile.State = newState
+
+    return true
+end
+
+
+function FarmState:ClearTile(
+    x: number,
+    z: number
+): boolean
+
+    local tile = self:GetTile(x, z)
+
+    if not tile then
+        return false
+    end
+
+    tile.State = TileState.Empty
+    tile.CropType = nil
+    tile.GrowthProgress = 0
+    tile.IsWatered = false
+
+    return true
+end
+
+
+function FarmState:PlantCrop(
+    x: number,
+    z: number,
+    cropType: string
+): boolean
+
+    -- Step 1: Validate the tile coordinates
+    local tile = self:GetTile(x, z)
+
+    if not tile then
+        return false
+    end
+
+    -- Step 2: Validate the crop type
+    if type(cropType) ~= "string"
+        or not CropConfig[cropType] then
+        return false
+    end
+
+    -- Step 3: Make sure the tile is empty
+    if tile.State ~= TileState.Empty then
+        return false
+    end
+
+    -- Step 4: Update the tile information
+    tile.State = TileState.Planted
+    tile.CropType = cropType
+    tile.GrowthProgress = 0
+    tile.IsWatered = false
 
     return true
 end

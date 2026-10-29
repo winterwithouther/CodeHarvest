@@ -10,6 +10,8 @@ local FarmGridConfig = require(Config.FarmGridConfig)
 local CropConfig = require(Config.CropConfig)
 local TileState = require(Config.TileState)
 
+local RobotModel = require(script.Parent.Parent.RobotModel)
+
 local GridUtils = require(
     ReplicatedStorage.Shared.Utils.GridUtils
 )
@@ -45,6 +47,21 @@ function FarmService:Start()
 
     self:CreateRobot()
     self:MoveRobot(0, 0)
+
+    task.spawn(function()
+        while self.Robot and self.Robot.Parent do
+            if not self.IsMoving and self.RobotIdleBase then
+                local offset = math.sin(os.clock() * 2) * 0.18
+
+                self.Robot:PivotTo(
+                    self.RobotIdleBase
+                        * CFrame.new(0, offset, 0)
+                )
+            end
+
+            task.wait(0.05)
+        end
+    end)
 
     -- Run the crop growth simulation
     task.spawn(function()
@@ -138,7 +155,11 @@ function FarmService:PlantCrop(x, z, cropType)
 
     local crop = Instance.new("Part")
     crop.Name = cropType
-    crop.Shape = Enum.PartType.Ball
+    if cropType == "Corn" then
+        crop.Shape = Enum.PartType.Cylinder
+    else
+        crop.Shape = Enum.PartType.Ball
+    end
     crop.Size = Vector3.new(1, 1, 1)
     crop.Position = position + Vector3.new(
         0, FarmGridConfig.TileHeight / 2 + 0.5, 0
@@ -175,7 +196,11 @@ function FarmService:UpdateCrops()
 
                 if crop then
                     local size = 1 + progress * 2
-                    crop.Size = Vector3.new(size, size, size)
+                    if tile.CropType == "Corn" then
+                        crop.Size = Vector3.new(size * 0.7, size * 1.5, size * 0.7)
+                    else
+                        crop.Size = Vector3.new(size, size, size)
+                    end
 
                     local basePosition = GridUtils.GridToWorld(
                         x, z,
@@ -185,7 +210,7 @@ function FarmService:UpdateCrops()
 
                     crop.Position = basePosition + Vector3.new(
                         0,
-                        FarmGridConfig.TileHeight / 2 + size / 2,
+                        FarmGridConfig.TileHeight / 2 + crop.Size.Y / 2,
                         0
                     )
                 end
@@ -239,44 +264,73 @@ function FarmService:HarvestCrop(x, z)
 end
 
 function FarmService:CreateRobot()
-    local robot = Instance.new("Part")
-    robot.Name = "FarmingRobot"
-    robot.Shape = Enum.PartType.Block
-    robot.Size = Vector3.new(2, 2, 2)
-    robot.Color = Color3.fromRGB(40, 150, 255)
-    robot.Material = Enum.Material.Metal
-    robot.Anchored = true
-    robot.CanCollide = false
-    robot.Parent = workspace
+    self.Robot = RobotModel.Create()
+    self.Robot.Parent = workspace
 
-    self.Robot = robot
+    local boxCFrame, boxSize = self.Robot:GetBoundingBox()
+    local bottomY = boxCFrame.Position.Y - boxSize.Y / 2
+
+    self.RobotBottomOffset =
+        self.Robot:GetPivot().Position.Y - bottomY
+
+    self.IsMoving = false
 end
 
 
 function FarmService:MoveRobot(x, z)
+    self.IsMoving = true
+
     local position = GridUtils.GridToWorld(
-        x,
-        z,
+        x, z,
         FarmGridConfig.TileSize,
         FarmGridConfig.Origin
     )
 
-    local targetPosition = position + Vector3.new(0, 5, 0)
+    local hoverHeight =
+        FarmGridConfig.TileHeight / 2 + 0.6
 
-    local tweenInfo = TweenInfo.new(
-        0.5,
-        Enum.EasingStyle.Quad,
-        Enum.EasingDirection.InOut
+    local targetCFrame = CFrame.new(
+        position + Vector3.new(
+            0,
+            hoverHeight + self.RobotBottomOffset,
+            0
+        )
     )
 
+    local startCFrame = self.Robot:GetPivot()
+
+    local distance = (
+        startCFrame.Position - targetCFrame.Position
+    ).Magnitude
+
+    local duration = math.clamp(distance / 12, 0.15, 1.5)
+
+    local progress = Instance.new("NumberValue")
+    local connection = progress.Changed:Connect(function(alpha)
+        self.Robot:PivotTo(
+            startCFrame:Lerp(targetCFrame, alpha)
+        )
+    end)
+
     local tween = TweenService:Create(
-        self.Robot,
-        tweenInfo,
-        {Position = targetPosition}
+        progress,
+        TweenInfo.new(
+            duration,
+            Enum.EasingStyle.Quad,
+            Enum.EasingDirection.InOut
+        ),
+        {Value = 1}
     )
 
     tween:Play()
     tween.Completed:Wait()
+
+    connection:Disconnect()
+    progress:Destroy()
+
+    self.Robot:PivotTo(targetCFrame)
+    self.RobotIdleBase = targetCFrame
+    self.IsMoving = false
 end
 
 
@@ -399,7 +453,7 @@ function FarmService:ParseProgram(source)
                 table.insert(words, word)
             end
 
-            local action = words[1]
+            local action = string.upper(words[1] or "")
             local command
 
             if action == "MOVE" and #words == 3 then
@@ -414,13 +468,16 @@ function FarmService:ParseProgram(source)
                 command = {Action = "MOVE", X = x, Z = z}
 
             elseif action == "PLANT" and #words == 2 then
-                if not CropConfig[words[2]] then
+                local cropName = words[2]
+                cropName = cropName:sub(1, 1):upper() .. cropName:sub(2):lower()
+
+                if not CropConfig[cropName] then
                     return nil, "Invalid crop type."
                 end
 
                 command = {
                     Action = "PLANT",
-                    Crop = words[2]
+                    Crop = cropName
                 }
 
             elseif action == "WAIT" and #words == 2 then
@@ -446,7 +503,7 @@ function FarmService:ParseProgram(source)
                 command = {Action = "HARVEST"}
 
             else
-                return nil, "Invalid command: " .. tostring(action)
+                return nil, "Invalid command on line: " .. line
             end
 
             table.insert(program, command)
