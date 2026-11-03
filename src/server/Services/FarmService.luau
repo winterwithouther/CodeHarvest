@@ -7,10 +7,17 @@ local FarmState = require(script.Parent.Parent.FarmState)
 
 local Config = ReplicatedStorage.Shared.Config
 local FarmGridConfig = require(Config.FarmGridConfig)
-local CropConfig = require(Config.CropConfig)
-local TileState = require(Config.TileState)
 
 local RobotModel = require(script.Parent.Parent.RobotModel)
+local CropVisuals = require(script.Parent.Parent.CropVisuals)
+
+local CropConfig = require(
+    ReplicatedStorage.Shared.Config.CropConfig
+)
+
+local TileState = require(
+    ReplicatedStorage.Shared.Config.TileState
+)
 
 local GridUtils = require(
     ReplicatedStorage.Shared.Utils.GridUtils
@@ -47,6 +54,7 @@ function FarmService:Start()
 
     self:CreateRobot()
     self:MoveRobot(0, 0)
+    self.PropellerConnection = RobotModel.StartPropellers(self.Robot)
 
     task.spawn(function()
         while self.Robot and self.Robot.Parent do
@@ -142,87 +150,113 @@ function FarmService:Start()
     print("[FarmService] Robot programming ready!")
 end
 
+
 function FarmService:PlantCrop(x, z, cropType)
-    if not self.FarmState:PlantCrop(x, z, cropType) then
+    local crop = CropVisuals.Create(cropType)
+
+    if not crop then
         return false
     end
 
-    local position = GridUtils.GridToWorld(
-        x, z,
+    if not self.FarmState:PlantCrop(x, z, cropType) then
+        crop:Destroy()
+        return false
+    end
+
+    local tilePosition = GridUtils.GridToWorld(
+        x,
+        z,
         FarmGridConfig.TileSize,
         FarmGridConfig.Origin
     )
 
-    local crop = Instance.new("Part")
-    crop.Name = cropType
-    if cropType == "Corn" then
-        crop.Shape = Enum.PartType.Cylinder
-    else
-        crop.Shape = Enum.PartType.Ball
-    end
-    crop.Size = Vector3.new(1, 1, 1)
-    crop.Position = position + Vector3.new(
-        0, FarmGridConfig.TileHeight / 2 + 0.5, 0
-    )
-    crop.Color = CropColors[cropType]
-    crop.Material = Enum.Material.SmoothPlastic
-    crop.Anchored = true
-    crop.CanCollide = false
     crop.Parent = self.FarmModel
 
+    CropVisuals.SetGrowth(
+        crop,
+        0,
+        tilePosition,
+        FarmGridConfig.TileHeight
+    )
+
     self.CropModels[tileKey(x, z)] = crop
+
+    print("[FarmService] Planted", cropType, x, z)
+
     return true
 end
+
+
 
 function FarmService:UpdateCrops()
     for x = 0, FarmGridConfig.Width - 1 do
         for z = 0, FarmGridConfig.Depth - 1 do
             local tile = self.FarmState:GetTile(x, z)
 
+            -- Only update crops that haven't fully grown
             if tile.CropType
                 and tile.State ~= TileState.Ready then
 
+                -- Increase growth progress each tick
                 tile.GrowthProgress += 1
 
                 local requiredTicks =
                     CropConfig[tile.CropType].GrowthTicks
 
-                local progress = math.min(
+                -- Calculate growth percentage (0 to 1)
+                local progress = math.clamp(
                     tile.GrowthProgress / requiredTicks,
+                    0,
                     1
                 )
 
+                -- Retrieve the imported crop model
                 local crop = self.CropModels[tileKey(x, z)]
 
                 if crop then
-                    local size = 1 + progress * 2
-                    if tile.CropType == "Corn" then
-                        crop.Size = Vector3.new(size * 0.7, size * 1.5, size * 0.7)
-                    else
-                        crop.Size = Vector3.new(size, size, size)
-                    end
-
-                    local basePosition = GridUtils.GridToWorld(
-                        x, z,
+                    -- Calculate the tile's world position
+                    local tilePosition = GridUtils.GridToWorld(
+                        x,
+                        z,
                         FarmGridConfig.TileSize,
                         FarmGridConfig.Origin
                     )
 
-                    crop.Position = basePosition + Vector3.new(
-                        0,
-                        FarmGridConfig.TileHeight / 2 + crop.Size.Y / 2,
-                        0
+                    -- Scale and position the 3D crop model
+                    CropVisuals.SetGrowth(
+                        crop,
+                        progress,
+                        tilePosition,
+                        FarmGridConfig.TileHeight
                     )
                 end
 
+                -- Check if the crop has finished growing
                 if tile.GrowthProgress >= requiredTicks then
                     tile.State = TileState.Ready
 
-                    if crop then
-                        crop.Material = Enum.Material.Neon
+                    -- Highlight fully grown crops
+                    if crop and not crop:FindFirstChild("ReadyHighlight") then
+                        local highlight = Instance.new("Highlight")
+                        highlight.Name = "ReadyHighlight"
+                        highlight.FillColor = Color3.fromRGB(
+                            255, 230, 100
+                        )
+                        highlight.OutlineColor = Color3.fromRGB(
+                            255, 215, 60
+                        )
+                        highlight.FillTransparency = 0.8
+                        highlight.OutlineTransparency = 0
+                        highlight.Parent = crop
                     end
 
-                    print("[FarmService]", tile.CropType, "ready!")
+                    print(
+                        "[FarmService]",
+                        tile.CropType,
+                        "ready at",
+                        x,
+                        z
+                    )
                 else
                     tile.State = TileState.Growing
                 end
@@ -230,6 +264,7 @@ function FarmService:UpdateCrops()
         end
     end
 end
+
 
 function FarmService:HarvestCrop(x, z)
     local tile = self.FarmState:GetTile(x, z)
@@ -287,7 +322,7 @@ function FarmService:MoveRobot(x, z)
     )
 
     local hoverHeight =
-        FarmGridConfig.TileHeight / 2 + 0.6
+        FarmGridConfig.TileHeight / 2 + 2.5
 
     local targetCFrame = CFrame.new(
         position + Vector3.new(
