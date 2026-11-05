@@ -44,15 +44,17 @@ editor.ClearTextOnFocus = false
 editor.TextEditable = true
 
 editor.Text = table.concat({
-    "MOVE 2 3",
-    "PLANT Carrot",
-    "WAIT 12",
-    "HARVEST",
-    "MOVE 1 1",
-    "PLANT Corn",
-    "WAIT 22",
-    "HARVEST",
+    'robot.move_to(2, 3)',
+    'robot.plant("Carrot")',
+    'robot.wait(12)',
+    'robot.harvest()',
+    '',
+    'robot.move_to(1, 1)',
+    'robot.plant("Corn")',
+    'robot.wait(22)',
+    'robot.harvest()',
 }, "\n")
+
 
 editor.Parent = frame
 

@@ -11,6 +11,15 @@ local FarmGridConfig = require(Config.FarmGridConfig)
 local RobotModel = require(script.Parent.Parent.RobotModel)
 local CropVisuals = require(script.Parent.Parent.CropVisuals)
 
+local Language = ReplicatedStorage.Shared.Language
+
+local Tokenizer = require(Language.Tokenizer)
+local Parser = require(Language.Parser)
+
+local Interpreter = require(
+    script.Parent.Parent.Language.Interpreter
+)
+
 local CropConfig = require(
     ReplicatedStorage.Shared.Config.CropConfig
 )
@@ -79,73 +88,103 @@ function FarmService:Start()
         end
     end)
 
+    
     self.ProgramRemote.OnServerEvent:Connect(function(player, source)
+        -- Prevent multiple programs from controlling the same drone
         if self.IsRunning then
             self.ProgramRemote:FireClient(
-                player, "Robot is already running!"
+                player,
+                "Robot is already running!"
             )
             return
         end
 
-        local program, err = self:ParseProgram(source)
-
-        if not program then
-            self.ProgramRemote:FireClient(player, err)
+        -- Validate submitted source size
+        if type(source) ~= "string" or #source > 2000 then
+            self.ProgramRemote:FireClient(
+                player,
+                "Invalid program or program too long."
+            )
             return
         end
 
+        -- Step 1: Tokenize source code
+        local tokens, tokenError = Tokenizer.Tokenize(source)
+
+        if not tokens then
+            self.ProgramRemote:FireClient(player, tokenError)
+            return
+        end
+
+        -- Step 2: Parse tokens into an AST
+        local ast, parseError = Parser.Parse(tokens)
+
+        if not ast then
+            self.ProgramRemote:FireClient(player, parseError)
+            return
+        end
+
+        -- Step 3: Execute program
         self.IsRunning = true
-        self.RobotX = 0
-        self.RobotZ = 0
-        self:MoveRobot(0, 0)
 
         task.spawn(function()
-            self.ProgramRemote:FireClient(
-                player, "Program running..."
-            )
+            local ok, success, executionError = pcall(function()
+                self.RobotX = 0
+                self.RobotZ = 0
 
-            local ok, executionError = pcall(function()                
-                for index, command in ipairs(program) do
-                    local description = command.Action
+                self:MoveRobot(0, 0)
 
-                    if command.Action == "MOVE" then
-                        description = string.format(
-                            "MOVE %d %d", command.X, command.Z
+                return Interpreter.Execute(
+                    ast,
+                    self,
+                    function(index, command)
+                        local description = command.Action
+
+                        if command.Action == "MOVE" then
+                            description = string.format(
+                                "MOVE %d %d",
+                                command.X,
+                                command.Z
+                            )
+                        elseif command.Action == "PLANT" then
+                            description = "PLANT " .. command.Crop
+                        elseif command.Action == "WAIT" then
+                            description = "WAIT " .. tostring(command.Seconds)
+                        end
+
+                        self.ProgramRemote:FireClient(
+                            player,
+                            "Instruction " .. index .. ": " .. description
                         )
-                    elseif command.Action == "PLANT" then
-                        description = "PLANT " .. command.Crop
-                    elseif command.Action == "WAIT" then
-                        description = "WAIT " .. tostring(command.Seconds)
                     end
-
-                    self.ProgramRemote:FireClient(
-                        player,
-                        "Instruction " .. index .. ": " .. description
-                    )
-
-                    if not self:ExecuteCommand(command) then
-                        error("Instruction " .. index .. " failed")
-                    end
-
-                    task.wait(0.3)
-                end
+                )
             end)
 
             self.IsRunning = false
 
-            if ok then
-                self.ProgramRemote:FireClient(
-                    player, "Program completed!"
-                )
-            else
-                warn("[Robot] Program error:", executionError)
+            if not ok then
+                warn("[Interpreter]", success)
 
                 self.ProgramRemote:FireClient(
-                    player, "Program stopped: instruction failed"
+                    player,
+                    "Program encountered an internal error."
+                )
+
+            elseif success then
+                self.ProgramRemote:FireClient(
+                    player,
+                    "Program completed!"
+                )
+
+            else
+                self.ProgramRemote:FireClient(
+                    player,
+                    executionError or "Program failed."
                 )
             end
         end)
     end)
+
 
     print("[FarmService] Robot programming ready!")
 end
