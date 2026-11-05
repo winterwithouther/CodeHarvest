@@ -8,12 +8,21 @@ local METHODS = {
     harvest = {},
 }
 
+local CONDITION_METHODS = {
+    is_empty = true,
+    is_ready = true,
+}
+
 function Parser.Parse(tokens)
     if type(tokens) ~= "table" then
         return nil, "Expected a token list"
     end
 
     local position = 1
+
+    -- =====================================================
+    -- Token Helpers
+    -- =====================================================
 
     local function current()
         return tokens[position]
@@ -35,33 +44,118 @@ function Parser.Parse(tokens)
     end
 
     local function skipNewlines()
-        while current() and current().Type == "NEWLINE" do
+        while current()
+            and current().Type == "NEWLINE" do
             position += 1
         end
     end
 
-    -- Forward declaration for recursive parsing
+    -- Forward declaration allows recursive blocks
     local parseBlock
 
-    local function parseFunctionCall()
+    -- =====================================================
+    -- Parse Conditions
+    -- =====================================================
+
+    
+    local function parseCondition()
+        local token = current()
+
+        -- Handle the NOT operator
+        if token and token.Type == "NOT" then
+            position += 1
+
+            local operand, err = parseCondition()
+
+            if not operand then
+                return nil, err
+            end
+
+            return {
+                Type = "NotExpression",
+                Operand = operand,
+                Line = token.Line,
+            }
+        end
+
+        -- Parse robot condition methods
         local object, err = expect("IDENTIFIER")
+
         if not object then
             return nil, err
         end
 
         if object.Value ~= "robot" then
-            return nil,
-                "Expected 'robot' at line " .. object.Line
+            return nil, "Expected 'robot' in condition"
         end
 
         local dot
         dot, err = expect("DOT")
+
         if not dot then
             return nil, err
         end
 
         local method
         method, err = expect("IDENTIFIER")
+
+        if not method then
+            return nil, err
+        end
+
+        if not CONDITION_METHODS[method.Value] then
+            return nil, "Unknown condition: " .. method.Value
+        end
+
+        local opening
+        opening, err = expect("LPAREN")
+
+        if not opening then
+            return nil, err
+        end
+
+        local closing
+        closing, err = expect("RPAREN")
+
+        if not closing then
+            return nil, err
+        end
+
+        return {
+            Type = "Condition",
+            Method = method.Value,
+            Line = object.Line,
+        }
+    end
+
+
+    -- =====================================================
+    -- Parse Robot Function Calls
+    -- =====================================================
+
+    local function parseFunctionCall()
+        local object, err = expect("IDENTIFIER")
+
+        if not object then
+            return nil, err
+        end
+
+        if object.Value ~= "robot" then
+            return nil,
+                "Expected 'robot' at line "
+                .. tostring(object.Line)
+        end
+
+        local dot
+        dot, err = expect("DOT")
+
+        if not dot then
+            return nil, err
+        end
+
+        local method
+        method, err = expect("IDENTIFIER")
+
         if not method then
             return nil, err
         end
@@ -70,12 +164,15 @@ function Parser.Parse(tokens)
 
         if not signature then
             return nil,
-                "Unknown robot method '" .. method.Value ..
-                "' at line " .. method.Line
+                "Unknown robot method '"
+                .. method.Value
+                .. "' at line "
+                .. tostring(method.Line)
         end
 
         local opening
         opening, err = expect("LPAREN")
+
         if not opening then
             return nil, err
         end
@@ -86,6 +183,7 @@ function Parser.Parse(tokens)
             if index > 1 then
                 local comma
                 comma, err = expect("COMMA")
+
                 if not comma then
                     return nil, err
                 end
@@ -102,6 +200,7 @@ function Parser.Parse(tokens)
                     Type = "Literal",
                     Value = token.Value,
                 })
+
                 position += 1
 
             elseif token.Type == "IDENTIFIER" then
@@ -110,17 +209,19 @@ function Parser.Parse(tokens)
                     Name = token.Value,
                     ExpectedType = expectedType,
                 })
+
                 position += 1
 
             else
                 return nil,
-                    "Invalid argument at line " ..
-                    tostring(token.Line)
+                    "Invalid argument at line "
+                    .. tostring(token.Line)
             end
         end
 
         local closing
         closing, err = expect("RPAREN")
+
         if not closing then
             return nil, err
         end
@@ -134,56 +235,69 @@ function Parser.Parse(tokens)
         }
     end
 
+    -- =====================================================
+    -- Parse For Loops
+    -- =====================================================
+
     local function parseForLoop()
         local forToken, err = expect("FOR")
+
         if not forToken then
             return nil, err
         end
 
         local variable
         variable, err = expect("IDENTIFIER")
+
         if not variable then
             return nil, err
         end
 
         local inToken
         inToken, err = expect("IN")
+
         if not inToken then
             return nil, err
         end
 
         local rangeToken
         rangeToken, err = expect("RANGE")
+
         if not rangeToken then
             return nil, err
         end
 
         local opening
         opening, err = expect("LPAREN")
+
         if not opening then
             return nil, err
         end
 
         local count
         count, err = expect("NUMBER")
+
         if not count then
             return nil, err
         end
 
         local closing
         closing, err = expect("RPAREN")
+
         if not closing then
             return nil, err
         end
 
         local colon
         colon, err = expect("COLON")
+
         if not colon then
             return nil, err
         end
 
         local newline
         newline, err = expect("NEWLINE")
+
         if not newline then
             return nil, err
         end
@@ -192,19 +306,22 @@ function Parser.Parse(tokens)
 
         local indent
         indent, err = expect("INDENT")
+
         if not indent then
             return nil, err
         end
 
         local body
         body, err = parseBlock(true)
+
         if not body then
             return nil, err
         end
 
         if #body == 0 then
             return nil,
-                "Empty loop body at line " .. forToken.Line
+                "Empty loop body at line "
+                .. tostring(forToken.Line)
         end
 
         return {
@@ -216,7 +333,116 @@ function Parser.Parse(tokens)
         }
     end
 
-    parseBlock = function(insideLoop)
+    -- =====================================================
+    -- Parse If / Else Statements
+    -- =====================================================
+
+    local function parseIfStatement()
+        local ifToken, err = expect("IF")
+
+        if not ifToken then
+            return nil, err
+        end
+
+        local condition
+        condition, err = parseCondition()
+
+        if not condition then
+            return nil, err
+        end
+
+        local colon
+        colon, err = expect("COLON")
+
+        if not colon then
+            return nil, err
+        end
+
+        local newline
+        newline, err = expect("NEWLINE")
+
+        if not newline then
+            return nil, err
+        end
+
+        skipNewlines()
+
+        local indent
+        indent, err = expect("INDENT")
+
+        if not indent then
+            return nil, err
+        end
+
+        local thenBody
+        thenBody, err = parseBlock(true)
+
+        if not thenBody then
+            return nil, err
+        end
+
+        if #thenBody == 0 then
+            return nil,
+                "Empty if body at line "
+                .. tostring(ifToken.Line)
+        end
+
+        local elseBody = nil
+
+        -- Optional else branch
+        if current() and current().Type == "ELSE" then
+            position += 1
+
+            local elseColon
+            elseColon, err = expect("COLON")
+
+            if not elseColon then
+                return nil, err
+            end
+
+            local elseNewline
+            elseNewline, err = expect("NEWLINE")
+
+            if not elseNewline then
+                return nil, err
+            end
+
+            skipNewlines()
+
+            local elseIndent
+            elseIndent, err = expect("INDENT")
+
+            if not elseIndent then
+                return nil, err
+            end
+
+            elseBody, err = parseBlock(true)
+
+            if not elseBody then
+                return nil, err
+            end
+
+            if #elseBody == 0 then
+                return nil,
+                    "Empty else body at line "
+                    .. tostring(ifToken.Line)
+            end
+        end
+
+        return {
+            Type = "IfStatement",
+            Condition = condition,
+            ThenBody = thenBody,
+            ElseBody = elseBody,
+            Line = ifToken.Line,
+        }
+    end
+
+    -- =====================================================
+    -- Parse Statement Blocks
+    -- =====================================================
+
+    parseBlock = function(insideBlock)
         local body = {}
 
         skipNewlines()
@@ -231,6 +457,9 @@ function Parser.Parse(tokens)
             if current().Type == "FOR" then
                 node, err = parseForLoop()
 
+            elseif current().Type == "IF" then
+                node, err = parseIfStatement()
+
             elseif current().Type == "IDENTIFIER" then
                 node, err = parseFunctionCall()
 
@@ -243,17 +472,17 @@ function Parser.Parse(tokens)
                         and nextToken.Type ~= "DEDENT" then
 
                         return nil,
-                            "Expected newline at line " ..
-                            tostring(nextToken.Line)
+                            "Expected newline at line "
+                            .. tostring(nextToken.Line)
                     end
                 end
 
             else
                 return nil,
-                    "Unexpected token " ..
-                    current().Type ..
-                    " at line " ..
-                    tostring(current().Line)
+                    "Unexpected token "
+                    .. tostring(current().Type)
+                    .. " at line "
+                    .. tostring(current().Line)
             end
 
             if not node then
@@ -264,17 +493,23 @@ function Parser.Parse(tokens)
             skipNewlines()
         end
 
-        if insideLoop then
+        if insideBlock then
             local dedent, err = expect("DEDENT")
+
             if not dedent then
                 return nil, err
             end
+
         elseif current() and current().Type == "DEDENT" then
             return nil, "Unexpected indentation"
         end
 
         return body
     end
+
+    -- =====================================================
+    -- Parse Entire Program
+    -- =====================================================
 
     local body, err = parseBlock(false)
 

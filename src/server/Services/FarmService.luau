@@ -595,4 +595,30 @@ function FarmService:ParseProgram(source)
     return program
 end
 
+function FarmService:IsTileEmpty(): boolean
+    local tile = self.FarmState:GetTile(
+        self.RobotX,
+        self.RobotZ
+    )
+
+    if not tile then
+        return false
+    end
+
+    return tile.State == TileState.Empty
+end
+
+function FarmService:IsCropReady(): boolean
+    local tile = self.FarmState:GetTile(
+        self.RobotX,
+        self.RobotZ
+    )
+
+    if not tile then
+        return false
+    end
+
+    return tile.State == TileState.Ready
+end
+
 return FarmService

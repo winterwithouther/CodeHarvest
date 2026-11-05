@@ -5,6 +5,7 @@ local MAX_INSTRUCTIONS = 100
 local MAX_ITERATIONS = 20
 local MAX_TOTAL_WAIT = 120
 local MAX_NESTING_DEPTH = 5
+local MAX_OPERATIONS = 1000
 
 local METHOD_SIGNATURES = {
     move_to = {"number", "number"},
@@ -20,21 +21,20 @@ function Interpreter.Execute(ast, farmService, onProgress)
         return false, "Invalid program"
     end
 
-    local commands = {}
     local instructionCount = 0
+    local operationCount = 0
     local totalWait = 0
 
-    -- Each loop iteration receives its own variable environment.
+    -- Resolve literals and loop variables.
     local function evaluateArgument(argument, environment)
         if type(argument) ~= "table" then
-            return nil, "Invalid argument node"
+            return nil, "Invalid argument"
         end
 
         if argument.Type == "Literal" then
             return argument.Value
-        end
 
-        if argument.Type == "Variable" then
+        elseif argument.Type == "Variable" then
             local value = environment[argument.Name]
 
             if value == nil then
@@ -48,15 +48,141 @@ function Interpreter.Execute(ast, farmService, onProgress)
         return nil, "Unknown argument type"
     end
 
-    -- Build commands and validate all instructions
-    -- before executing anything.
-    local function compileBlock(body, environment, depth)
+    -- Convert a function-call AST node into a robot command.
+    local function buildCommand(node, environment)
+        if node.Object ~= "robot" then
+            return nil, "Invalid function object"
+        end
+
+        local signature = METHOD_SIGNATURES[node.Method]
+
+        if not signature then
+            return nil, "Unknown robot method"
+        end
+
+        if type(node.Arguments) ~= "table"
+            or #node.Arguments ~= #signature then
+            return nil, "Invalid argument count"
+        end
+
+        local args = {}
+
+        for index, expectedType in ipairs(signature) do
+            local value, err = evaluateArgument(
+                node.Arguments[index],
+                environment
+            )
+
+            if err then
+                return nil, err
+            end
+
+            if type(value) ~= expectedType then
+                return nil,
+                    "Invalid argument type for " .. node.Method
+            end
+
+            args[index] = value
+        end
+
+        if node.Method == "move_to" then
+            local x = args[1]
+            local z = args[2]
+
+            if x % 1 ~= 0 or z % 1 ~= 0
+                or x < 0 or x >= 5
+                or z < 0 or z >= 5 then
+                return nil, "Invalid MOVE coordinates"
+            end
+
+            return {
+                Action = "MOVE",
+                X = x,
+                Z = z,
+            }
+
+        elseif node.Method == "plant" then
+            if args[1] ~= "Carrot"
+                and args[1] ~= "Corn"
+                and args[1] ~= "Pumpkin" then
+                return nil, "Invalid crop type"
+            end
+
+            return {
+                Action = "PLANT",
+                Crop = args[1],
+            }
+
+        elseif node.Method == "wait" then
+            local seconds = args[1]
+
+            if seconds < 0 or seconds > 60 then
+                return nil, "Invalid wait duration"
+            end
+
+            if totalWait + seconds > MAX_TOTAL_WAIT then
+                return nil, "Total wait exceeds 120 seconds"
+            end
+
+            return {
+                Action = "WAIT",
+                Seconds = seconds,
+            }
+
+        elseif node.Method == "harvest" then
+            return {
+                Action = "HARVEST",
+            }
+        end
+
+        return nil, "Unsupported robot method"
+    end
+
+    -- Evaluate a condition using current server farm state.
+    local function evaluateCondition(condition, farmService)
+        if type(condition) ~= "table" then
+            return nil, "Invalid condition"
+        end
+
+        -- Handle NOT expressions
+        if condition.Type == "NotExpression" then
+            local value, err = evaluateCondition(
+                condition.Operand,
+                farmService
+            )
+
+            if err then
+                return nil, err
+            end
+
+            return not value
+        end
+
+        if condition.Type ~= "Condition" then
+            return nil, "Unknown condition node"
+        end
+
+        if condition.Method == "is_empty" then
+            return farmService:IsTileEmpty()
+
+        elseif condition.Method == "is_ready" then
+            return farmService:IsCropReady()
+        end
+
+        return nil,
+            "Unknown condition: " .. tostring(condition.Method)
+    end
+
+    -- Execute statements recursively.
+    local executeBlock
+
+    executeBlock = function(body, environment, depth)
         if depth > MAX_NESTING_DEPTH then
-            return false, "Maximum loop nesting exceeded"
+            return false, "Maximum nesting depth exceeded"
         end
 
         if type(body) ~= "table" then
-            return false, "Invalid program body"
+            return false, "Invalid statement block"
         end
 
         for _, node in ipairs(body) do
@@ -64,7 +190,57 @@ function Interpreter.Execute(ast, farmService, onProgress)
                 return false, "Invalid AST node"
             end
 
-            if node.Type == "ForLoop" then
+            operationCount += 1
+
+            if operationCount > MAX_OPERATIONS then
+                return false, "Maximum operation count exceeded"
+            end
+
+            -- ==========================================
+            -- ROBOT FUNCTION CALL
+            -- ==========================================
+
+            if node.Type == "FunctionCall" then
+                if instructionCount >= MAX_INSTRUCTIONS then
+                    return false,
+                        "Maximum instruction count exceeded"
+                end
+
+                local command, err = buildCommand(
+                    node,
+                    environment
+                )
+
+                if not command then
+                    return false, err
+                end
+
+                if command.Action == "WAIT" then
+                    totalWait += command.Seconds
+                end
+
+                instructionCount += 1
+
+                if onProgress then
+                    onProgress(instructionCount, command)
+                end
+
+                local success = farmService:ExecuteCommand(command)
+
+                if not success then
+                    return false,
+                        "Instruction "
+                        .. instructionCount
+                        .. " failed"
+                end
+
+                task.wait(0.3)
+
+            -- ==========================================
+            -- FOR LOOP
+            -- ==========================================
+
+            elseif node.Type == "ForLoop" then
                 local count = node.Count
 
                 if type(count) ~= "number"
@@ -79,12 +255,10 @@ function Interpreter.Execute(ast, farmService, onProgress)
                 end
 
                 for i = 0, count - 1 do
-                    -- Copy the environment so nested loops
-                    -- don't overwrite the outer loop variable.
                     local childEnvironment = table.clone(environment)
                     childEnvironment[node.Variable] = i
 
-                    local ok, err = compileBlock(
+                    local ok, err = executeBlock(
                         node.Body,
                         childEnvironment,
                         depth + 1
@@ -95,136 +269,56 @@ function Interpreter.Execute(ast, farmService, onProgress)
                     end
                 end
 
-            elseif node.Type == "FunctionCall" then
-                if node.Object ~= "robot" then
-                    return false, "Invalid function object"
+            -- ==========================================
+            -- IF / ELSE STATEMENT
+            -- ==========================================
+
+            elseif node.Type == "IfStatement" then
+                local result, err = evaluateCondition(
+                    node.Condition,
+                    farmService
+                )
+
+                if err then
+                    return false, err
                 end
 
-                local signature = METHOD_SIGNATURES[node.Method]
+                local selectedBody
 
-                if not signature then
-                    return false, "Unknown robot method"
+                if result then
+                    selectedBody = node.ThenBody
+                else
+                    selectedBody = node.ElseBody or {}
                 end
 
-                if type(node.Arguments) ~= "table"
-                    or #node.Arguments ~= #signature then
-                    return false, "Invalid argument count"
+                local ok, blockError = executeBlock(
+                    selectedBody,
+                    environment,
+                    depth + 1
+                )
+
+                if not ok then
+                    return false, blockError
                 end
-
-                local args = {}
-
-                for index, expectedType in ipairs(signature) do
-                    local value, err = evaluateArgument(
-                        node.Arguments[index],
-                        environment
-                    )
-
-                    if err then
-                        return false, err
-                    end
-
-                    if type(value) ~= expectedType then
-                        return false,
-                            "Invalid argument type for "
-                            .. node.Method
-                    end
-
-                    args[index] = value
-                end
-
-                local command
-
-                if node.Method == "move_to" then
-                    local x = args[1]
-                    local z = args[2]
-
-                    if x % 1 ~= 0 or z % 1 ~= 0
-                        or x < 0 or x >= 5
-                        or z < 0 or z >= 5 then
-                        return false, "Invalid MOVE coordinates"
-                    end
-
-                    command = {
-                        Action = "MOVE",
-                        X = x,
-                        Z = z,
-                    }
-
-                elseif node.Method == "plant" then
-                    if args[1] ~= "Carrot"
-                        and args[1] ~= "Corn"
-                        and args[1] ~= "Pumpkin" then
-                        return false, "Invalid crop type"
-                    end
-
-                    command = {
-                        Action = "PLANT",
-                        Crop = args[1],
-                    }
-
-                elseif node.Method == "wait" then
-                    local seconds = args[1]
-
-                    if seconds < 0 or seconds > 60 then
-                        return false, "Invalid wait duration"
-                    end
-
-                    totalWait += seconds
-
-                    if totalWait > MAX_TOTAL_WAIT then
-                        return false, "Total wait exceeds 120 seconds"
-                    end
-
-                    command = {
-                        Action = "WAIT",
-                        Seconds = seconds,
-                    }
-
-                elseif node.Method == "harvest" then
-                    command = {Action = "HARVEST"}
-                end
-
-                instructionCount += 1
-
-                if instructionCount > MAX_INSTRUCTIONS then
-                    return false, "Maximum instruction count exceeded"
-                end
-
-                table.insert(commands, command)
 
             else
                 return false,
-                    "Unsupported AST node: " .. tostring(node.Type)
+                    "Unsupported AST node: "
+                    .. tostring(node.Type)
             end
         end
 
         return true
     end
 
-    -- Compile the full program before running the drone.
-    local compiled, compileError = compileBlock(ast.Body, {}, 0)
+    local success, err = executeBlock(ast.Body, {}, 0)
 
-    if not compiled then
-        return false, compileError
+    if not success then
+        return false, err
     end
 
-    if #commands == 0 then
-        return false, "Program has no executable instructions"
-    end
-
-    -- Execute the validated commands sequentially.
-    for index, command in ipairs(commands) do
-        if onProgress then
-            onProgress(index, command)
-        end
-
-        local success = farmService:ExecuteCommand(command)
-
-        if not success then
-            return false, "Instruction " .. index .. " failed"
-        end
-
-        task.wait(0.3)
+    if instructionCount == 0 then
+        return false, "Program has no executed instructions"
     end
 
     return true
