@@ -14,10 +14,6 @@ function Parser.Parse(tokens)
     end
 
     local position = 1
-    local ast = {
-        Type = "Program",
-        Body = {},
-    }
 
     local function current()
         return tokens[position]
@@ -39,16 +35,15 @@ function Parser.Parse(tokens)
     end
 
     local function skipNewlines()
-        while current()
-            and current().Type == "NEWLINE" do
+        while current() and current().Type == "NEWLINE" do
             position += 1
         end
     end
 
-    skipNewlines()
+    -- Forward declaration for recursive parsing
+    local parseBlock
 
-    while current() and current().Type ~= "EOF" do
-        -- Expect: robot
+    local function parseFunctionCall()
         local object, err = expect("IDENTIFIER")
         if not object then
             return nil, err
@@ -59,14 +54,12 @@ function Parser.Parse(tokens)
                 "Expected 'robot' at line " .. object.Line
         end
 
-        -- Expect: .
         local dot
         dot, err = expect("DOT")
         if not dot then
             return nil, err
         end
 
-        -- Expect: method name
         local method
         method, err = expect("IDENTIFIER")
         if not method then
@@ -81,7 +74,6 @@ function Parser.Parse(tokens)
                 "' at line " .. method.Line
         end
 
-        -- Expect: (
         local opening
         opening, err = expect("LPAREN")
         if not opening then
@@ -99,46 +91,208 @@ function Parser.Parse(tokens)
                 end
             end
 
-            local argument
-            argument, err = expect(expectedType)
-            if not argument then
-                return nil, err
+            local token = current()
+
+            if not token then
+                return nil, "Unexpected end of arguments"
             end
 
-            table.insert(args, argument.Value)
+            if token.Type == expectedType then
+                table.insert(args, {
+                    Type = "Literal",
+                    Value = token.Value,
+                })
+                position += 1
+
+            elseif token.Type == "IDENTIFIER" then
+                table.insert(args, {
+                    Type = "Variable",
+                    Name = token.Value,
+                    ExpectedType = expectedType,
+                })
+                position += 1
+
+            else
+                return nil,
+                    "Invalid argument at line " ..
+                    tostring(token.Line)
+            end
         end
 
-        -- Expect: )
         local closing
         closing, err = expect("RPAREN")
         if not closing then
             return nil, err
         end
 
-        table.insert(ast.Body, {
+        return {
             Type = "FunctionCall",
             Object = "robot",
             Method = method.Value,
             Arguments = args,
             Line = object.Line,
-        })
+        }
+    end
 
-        -- Require each statement to end on its own line
-        if current() and current().Type ~= "EOF"
-            and current().Type ~= "NEWLINE" then
-            return nil,
-                "Expected newline at line " ..
-                tostring(current().Line)
+    local function parseForLoop()
+        local forToken, err = expect("FOR")
+        if not forToken then
+            return nil, err
+        end
+
+        local variable
+        variable, err = expect("IDENTIFIER")
+        if not variable then
+            return nil, err
+        end
+
+        local inToken
+        inToken, err = expect("IN")
+        if not inToken then
+            return nil, err
+        end
+
+        local rangeToken
+        rangeToken, err = expect("RANGE")
+        if not rangeToken then
+            return nil, err
+        end
+
+        local opening
+        opening, err = expect("LPAREN")
+        if not opening then
+            return nil, err
+        end
+
+        local count
+        count, err = expect("NUMBER")
+        if not count then
+            return nil, err
+        end
+
+        local closing
+        closing, err = expect("RPAREN")
+        if not closing then
+            return nil, err
+        end
+
+        local colon
+        colon, err = expect("COLON")
+        if not colon then
+            return nil, err
+        end
+
+        local newline
+        newline, err = expect("NEWLINE")
+        if not newline then
+            return nil, err
         end
 
         skipNewlines()
+
+        local indent
+        indent, err = expect("INDENT")
+        if not indent then
+            return nil, err
+        end
+
+        local body
+        body, err = parseBlock(true)
+        if not body then
+            return nil, err
+        end
+
+        if #body == 0 then
+            return nil,
+                "Empty loop body at line " .. forToken.Line
+        end
+
+        return {
+            Type = "ForLoop",
+            Variable = variable.Value,
+            Count = count.Value,
+            Body = body,
+            Line = forToken.Line,
+        }
     end
 
-    if not current() or current().Type ~= "EOF" then
-        return nil, "Missing EOF token"
+    parseBlock = function(insideLoop)
+        local body = {}
+
+        skipNewlines()
+
+        while current()
+            and current().Type ~= "EOF"
+            and current().Type ~= "DEDENT" do
+
+            local node
+            local err
+
+            if current().Type == "FOR" then
+                node, err = parseForLoop()
+
+            elseif current().Type == "IDENTIFIER" then
+                node, err = parseFunctionCall()
+
+                if node then
+                    local nextToken = current()
+
+                    if nextToken
+                        and nextToken.Type ~= "NEWLINE"
+                        and nextToken.Type ~= "EOF"
+                        and nextToken.Type ~= "DEDENT" then
+
+                        return nil,
+                            "Expected newline at line " ..
+                            tostring(nextToken.Line)
+                    end
+                end
+
+            else
+                return nil,
+                    "Unexpected token " ..
+                    current().Type ..
+                    " at line " ..
+                    tostring(current().Line)
+            end
+
+            if not node then
+                return nil, err
+            end
+
+            table.insert(body, node)
+            skipNewlines()
+        end
+
+        if insideLoop then
+            local dedent, err = expect("DEDENT")
+            if not dedent then
+                return nil, err
+            end
+        elseif current() and current().Type == "DEDENT" then
+            return nil, "Unexpected indentation"
+        end
+
+        return body
     end
 
-    return ast
+    local body, err = parseBlock(false)
+
+    if not body then
+        return nil, err
+    end
+
+    local eof
+    eof, err = expect("EOF")
+
+    if not eof then
+        return nil, err
+    end
+
+    return {
+        Type = "Program",
+        Body = body,
+    }
 end
 
 return Parser

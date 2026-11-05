@@ -15,21 +15,30 @@ local SYMBOLS = {
 }
 
 local KEYWORDS = {
+    ["for"] = "FOR",
+    ["in"] = "IN",
+    ["range"] = "RANGE",
+
     ["while"] = "WHILE",
     ["if"] = "IF",
     ["else"] = "ELSE",
+
     ["not"] = "NOT",
     ["and"] = "AND",
     ["or"] = "OR",
+
     ["True"] = "TRUE",
     ["False"] = "FALSE",
 }
+
 
 function Tokenizer.Tokenize(source: string)
     local tokens = {}
     local position = 1
     local line = 1
     local length = #source
+    local indentationStack = {0}
+    local atLineStart = true
 
     local function addToken(tokenType, value)
         table.insert(tokens, {
@@ -40,6 +49,55 @@ function Tokenizer.Tokenize(source: string)
     end
 
     while position <= length do
+        if atLineStart then
+            local indentation = 0
+
+            -- Count leading spaces
+            while position <= length
+                and source:sub(position, position) == " " do
+                indentation += 1
+                position += 1
+            end
+
+            local nextChar = source:sub(position, position)
+
+            -- Reject tabs used for indentation
+            if nextChar == "\t" then
+                return nil,
+                    "Tabs are not supported for indentation at line "
+                    .. line
+            end
+
+            -- Ignore indentation on blank lines and comments
+            if nextChar ~= "\n"
+                and nextChar ~= "\r"
+                and nextChar ~= "#"
+                and position <= length then
+
+                local currentIndent = indentationStack[#indentationStack]
+
+                if indentation > currentIndent then
+                    table.insert(indentationStack, indentation)
+                    addToken("INDENT", indentation)
+
+                elseif indentation < currentIndent then
+                    while #indentationStack > 1
+                        and indentation < indentationStack[#indentationStack] do
+
+                        table.remove(indentationStack)
+                        addToken("DEDENT", indentation)
+                    end
+
+                    if indentation ~= indentationStack[#indentationStack] then
+                        return nil,
+                            "Inconsistent indentation at line " .. line
+                    end
+                end
+            end
+
+            atLineStart = false
+        end
+
         local char = source:sub(position, position)
 
         -- Ignore spaces and tabs
@@ -51,6 +109,7 @@ function Tokenizer.Tokenize(source: string)
             addToken("NEWLINE", "\n")
             line += 1
             position += 1
+            atLineStart = true
 
         -- Ignore comments
         elseif char == "#" then
@@ -129,13 +188,19 @@ function Tokenizer.Tokenize(source: string)
         else
             return nil,
                 "Unexpected character '" .. char
-                .. "' at line " .. line
+                .. "' atline " .. line
         end
+    end
+
+    -- Close any remaining indentation blocks
+    while #indentationStack > 1 do
+        table.remove(indentationStack)
+        addToken("DEDENT", 0)
     end
 
     addToken("EOF", "")
 
-    return tokens
+    return tokens 
 end
 
 return Tokenizer
