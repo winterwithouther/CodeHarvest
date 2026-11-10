@@ -1,18 +1,27 @@
 
 local Interpreter = {}
 
+-- ==========================================
+-- EXECUTION SAFETY LIMITS
+-- ==========================================
+
 local MAX_INSTRUCTIONS = 100
 local MAX_ITERATIONS = 20
 local MAX_TOTAL_WAIT = 120
 local MAX_NESTING_DEPTH = 5
 local MAX_OPERATIONS = 1000
 
+-- Supported robot commands
 local METHOD_SIGNATURES = {
     move_to = {"number", "number"},
     plant = {"string"},
     wait = {"number"},
     harvest = {},
 }
+
+-- ==========================================
+-- MAIN INTERPRETER
+-- ==========================================
 
 function Interpreter.Execute(ast, farmService, onProgress)
     if type(ast) ~= "table"
@@ -25,7 +34,10 @@ function Interpreter.Execute(ast, farmService, onProgress)
     local operationCount = 0
     local totalWait = 0
 
-    -- Resolve literals and loop variables.
+    -- ==========================================
+    -- EVALUATE ARGUMENTS
+    -- ==========================================
+
     local function evaluateArgument(argument, environment)
         if type(argument) ~= "table" then
             return nil, "Invalid argument"
@@ -48,7 +60,10 @@ function Interpreter.Execute(ast, farmService, onProgress)
         return nil, "Unknown argument type"
     end
 
-    -- Convert a function-call AST node into a robot command.
+    -- ==========================================
+    -- BUILD ROBOT COMMAND
+    -- ==========================================
+
     local function buildCommand(node, environment)
         if node.Object ~= "robot" then
             return nil, "Invalid function object"
@@ -138,17 +153,20 @@ function Interpreter.Execute(ast, farmService, onProgress)
         return nil, "Unsupported robot method"
     end
 
-    -- Evaluate a condition using current server farm state.
-    local function evaluateCondition(condition, farmService)
+    -- ==========================================
+    -- EVALUATE BOOLEAN CONDITIONS
+    -- Supports NOT, AND, OR and farm queries
+    -- ==========================================
+
+    local function evaluateCondition(condition)
         if type(condition) ~= "table" then
             return nil, "Invalid condition"
         end
 
-        -- Handle NOT expressions
+        -- NOT
         if condition.Type == "NotExpression" then
             local value, err = evaluateCondition(
-                condition.Operand,
-                farmService
+                condition.Operand
             )
 
             if err then
@@ -158,22 +176,61 @@ function Interpreter.Execute(ast, farmService, onProgress)
             return not value
         end
 
-        if condition.Type ~= "Condition" then
-            return nil, "Unknown condition node"
+        -- AND / OR
+        if condition.Type == "BinaryExpression" then
+            local left, err = evaluateCondition(
+                condition.Left
+            )
+
+            if err then
+                return nil, err
+            end
+
+            if type(left) ~= "boolean" then
+                return nil, "Expected Boolean condition"
+            end
+
+            if condition.Operator == "and" then
+                -- Short circuit: false AND anything = false
+                if not left then
+                    return false
+                end
+
+                return evaluateCondition(condition.Right)
+
+            elseif condition.Operator == "or" then
+                -- Short circuit: true OR anything = true
+                if left then
+                    return true
+                end
+
+                return evaluateCondition(condition.Right)
+            end
+
+            return nil, "Unknown Boolean operator"
         end
 
-        if condition.Method == "is_empty" then
-            return farmService:IsTileEmpty()
+        -- FARM STATE QUERIES
+        if condition.Type == "Condition" then
+            if condition.Method == "is_empty" then
+                return farmService:IsTileEmpty()
 
-        elseif condition.Method == "is_ready" then
-            return farmService:IsCropReady()
+            elseif condition.Method == "is_ready" then
+                return farmService:IsCropReady()
+            end
+
+            return nil,
+                "Unknown condition: "
+                .. tostring(condition.Method)
         end
 
-        return nil,
-            "Unknown condition: " .. tostring(condition.Method)
+        return nil, "Unknown condition node"
     end
 
-    -- Execute statements recursively.
+    -- ==========================================
+    -- EXECUTE STATEMENT BLOCKS
+    -- ==========================================
+
     local executeBlock
 
     executeBlock = function(body, environment, depth)
@@ -196,9 +253,9 @@ function Interpreter.Execute(ast, farmService, onProgress)
                 return false, "Maximum operation count exceeded"
             end
 
-            -- ==========================================
+            -- ======================================
             -- ROBOT FUNCTION CALL
-            -- ==========================================
+            -- ======================================
 
             if node.Type == "FunctionCall" then
                 if instructionCount >= MAX_INSTRUCTIONS then
@@ -236,9 +293,9 @@ function Interpreter.Execute(ast, farmService, onProgress)
 
                 task.wait(0.3)
 
-            -- ==========================================
+            -- ======================================
             -- FOR LOOP
-            -- ==========================================
+            -- ======================================
 
             elseif node.Type == "ForLoop" then
                 local count = node.Count
@@ -269,14 +326,13 @@ function Interpreter.Execute(ast, farmService, onProgress)
                     end
                 end
 
-            -- ==========================================
-            -- IF / ELSE STATEMENT
-            -- ==========================================
+            -- ======================================
+            -- IF / ELSE
+            -- ======================================
 
             elseif node.Type == "IfStatement" then
                 local result, err = evaluateCondition(
-                    node.Condition,
-                    farmService
+                    node.Condition
                 )
 
                 if err then
@@ -311,7 +367,15 @@ function Interpreter.Execute(ast, farmService, onProgress)
         return true
     end
 
-    local success, err = executeBlock(ast.Body, {}, 0)
+    -- ==========================================
+    -- EXECUTE PROGRAM
+    -- ==========================================
+
+    local success, err = executeBlock(
+        ast.Body,
+        {},
+        0
+    )
 
     if not success then
         return false, err
@@ -324,4 +388,5 @@ function Interpreter.Execute(ast, farmService, onProgress)
     return true
 end
 
+-- Required ModuleScript return value
 return Interpreter

@@ -1,6 +1,7 @@
 
 local Parser = {}
 
+-- Supported robot commands and their argument types
 local METHODS = {
     move_to = {"NUMBER", "NUMBER"},
     plant = {"STRING"},
@@ -8,6 +9,7 @@ local METHODS = {
     harvest = {},
 }
 
+-- Supported read-only farm conditions
 local CONDITION_METHODS = {
     is_empty = true,
     is_ready = true,
@@ -20,9 +22,9 @@ function Parser.Parse(tokens)
 
     local position = 1
 
-    -- =====================================================
-    -- Token Helpers
-    -- =====================================================
+    -- ==========================================
+    -- TOKEN HELPERS
+    -- ==========================================
 
     local function current()
         return tokens[position]
@@ -50,35 +52,14 @@ function Parser.Parse(tokens)
         end
     end
 
-    -- Forward declaration allows recursive blocks
+    -- Forward declaration for recursive blocks
     local parseBlock
 
-    -- =====================================================
-    -- Parse Conditions
-    -- =====================================================
+    -- ==========================================
+    -- PRIMARY CONDITIONS
+    -- ==========================================
 
-    
-    local function parseCondition()
-        local token = current()
-
-        -- Handle the NOT operator
-        if token and token.Type == "NOT" then
-            position += 1
-
-            local operand, err = parseCondition()
-
-            if not operand then
-                return nil, err
-            end
-
-            return {
-                Type = "NotExpression",
-                Operand = operand,
-                Line = token.Line,
-            }
-        end
-
-        -- Parse robot condition methods
+    local function parsePrimaryCondition()
         local object, err = expect("IDENTIFIER")
 
         if not object then
@@ -86,7 +67,9 @@ function Parser.Parse(tokens)
         end
 
         if object.Value ~= "robot" then
-            return nil, "Expected 'robot' in condition"
+            return nil,
+                "Expected 'robot' in condition at line "
+                .. tostring(object.Line)
         end
 
         local dot
@@ -104,7 +87,8 @@ function Parser.Parse(tokens)
         end
 
         if not CONDITION_METHODS[method.Value] then
-            return nil, "Unknown condition: " .. method.Value
+            return nil,
+                "Unknown condition: " .. method.Value
         end
 
         local opening
@@ -128,10 +112,96 @@ function Parser.Parse(tokens)
         }
     end
 
+    -- ==========================================
+    -- BOOLEAN EXPRESSIONS
+    -- Precedence: NOT > AND > OR
+    -- ==========================================
 
-    -- =====================================================
-    -- Parse Robot Function Calls
-    -- =====================================================
+    local function parseNot()
+        local token = current()
+
+        if token and token.Type == "NOT" then
+            position += 1
+
+            local operand, err = parseNot()
+
+            if not operand then
+                return nil, err
+            end
+
+            return {
+                Type = "NotExpression",
+                Operand = operand,
+                Line = token.Line,
+            }
+        end
+
+        return parsePrimaryCondition()
+    end
+
+    local function parseAnd()
+        local left, err = parseNot()
+
+        if not left then
+            return nil, err
+        end
+
+        while current() and current().Type == "AND" do
+            local operator = current()
+            position += 1
+
+            local right
+            right, err = parseNot()
+
+            if not right then
+                return nil, err
+            end
+
+            left = {
+                Type = "BinaryExpression",
+                Operator = "and",
+                Left = left,
+                Right = right,
+                Line = operator.Line,
+            }
+        end
+
+        return left
+    end
+
+    local function parseCondition()
+        local left, err = parseAnd()
+
+        if not left then
+            return nil, err
+        end
+
+        while current() and current().Type == "OR" do
+            local operator = current()
+            position += 1
+
+            local right
+            right, err = parseAnd()
+
+            if not right then
+                return nil, err
+            end
+
+            left = {
+                Type = "BinaryExpression",
+                Operator = "or",
+                Left = left,
+                Right = right,
+                Line = operator.Line,
+            }
+        end
+
+        return left
+    end
+
+    -- ==========================================
+    -- ROBOT FUNCTION CALLS
+    -- ==========================================
 
     local function parseFunctionCall()
         local object, err = expect("IDENTIFIER")
@@ -235,9 +305,9 @@ function Parser.Parse(tokens)
         }
     end
 
-    -- =====================================================
-    -- Parse For Loops
-    -- =====================================================
+    -- ==========================================
+    -- FOR LOOPS
+    -- ==========================================
 
     local function parseForLoop()
         local forToken, err = expect("FOR")
@@ -333,9 +403,9 @@ function Parser.Parse(tokens)
         }
     end
 
-    -- =====================================================
-    -- Parse If / Else Statements
-    -- =====================================================
+    -- ==========================================
+    -- IF / ELSE STATEMENTS
+    -- ==========================================
 
     local function parseIfStatement()
         local ifToken, err = expect("IF")
@@ -389,7 +459,6 @@ function Parser.Parse(tokens)
 
         local elseBody = nil
 
-        -- Optional else branch
         if current() and current().Type == "ELSE" then
             position += 1
 
@@ -438,9 +507,9 @@ function Parser.Parse(tokens)
         }
     end
 
-    -- =====================================================
-    -- Parse Statement Blocks
-    -- =====================================================
+    -- ==========================================
+    -- STATEMENT BLOCKS
+    -- ==========================================
 
     parseBlock = function(insideBlock)
         local body = {}
@@ -507,9 +576,9 @@ function Parser.Parse(tokens)
         return body
     end
 
-    -- =====================================================
-    -- Parse Entire Program
-    -- =====================================================
+    -- ==========================================
+    -- PROGRAM
+    -- ==========================================
 
     local body, err = parseBlock(false)
 
