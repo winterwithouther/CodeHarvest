@@ -1,392 +1,289 @@
-
+-- Grow a Bot: bounded AST interpreter, never executes arbitrary Luau/Python.
 local Interpreter = {}
 
--- ==========================================
--- EXECUTION SAFETY LIMITS
--- ==========================================
-
-local MAX_INSTRUCTIONS = 100
-local MAX_ITERATIONS = 20
-local MAX_TOTAL_WAIT = 120
-local MAX_NESTING_DEPTH = 5
-local MAX_OPERATIONS = 1000
-
--- Supported robot commands
-local METHOD_SIGNATURES = {
-    move_to = {"number", "number"},
-    plant = {"string"},
-    wait = {"number"},
+local MAX_INSTRUCTIONS = 100        -- Robot commands per run (prototype limit)
+local MAX_OPERATIONS = 1000         -- AST statement/loop checks per run
+local MAX_ITERATIONS = 20          -- Per for/while loop
+local MAX_WAIT_SECONDS = 120       -- Sum of robot.wait durations
+local MAX_NESTING = 8
+local MAX_EXPRESSION_DEPTH = 25
+local MAX_VARIABLES = 50
+local MAX_ABS_NUMBER = 1000000000  -- Keep numeric state bounded
+local METHODS = {
+    move_to = { "number", "number" },
+    plant = { "string" },
+    wait = { "number" },
     harvest = {},
 }
+local CROPS = { Carrot = true, Corn = true, Pumpkin = true }
 
--- ==========================================
--- MAIN INTERPRETER
--- ==========================================
+local function isFiniteNumber(value)
+    return type(value) == "number"
+        and value == value
+        and value ~= math.huge
+        and value ~= -math.huge
+        and math.abs(value) <= MAX_ABS_NUMBER
+end
 
 function Interpreter.Execute(ast, farmService, onProgress)
-    if type(ast) ~= "table"
-        or ast.Type ~= "Program"
-        or type(ast.Body) ~= "table" then
-        return false, "Invalid program"
+    if type(ast) ~= "table" or ast.Type ~= "Program" or type(ast.Body) ~= "table" then
+        return false, "Invalid program AST"
+    end
+    if type(farmService) ~= "table" or type(farmService.ExecuteCommand) ~= "function" then
+        return false, "FarmService is not available"
+    end
+    local environment = {}
+    local instructions, operations, totalWait = 0, 0, 0
+    local variableCount = 0
+
+    local function consumeOperation()
+        operations += 1
+        if operations > MAX_OPERATIONS then return false, "Operation budget exceeded" end
+        return true
+    end
+    local function assign(name, value)
+        if type(name) ~= "string" or name == "" or name == "robot" or name == "range" then
+            return false, "Invalid assignment target"
+        end
+        if type(value) == "number" and not isFiniteNumber(value) then
+            return false, "Numeric value out of supported range"
+        end
+        if environment[name] == nil then
+            if variableCount >= MAX_VARIABLES then return false, "Maximum variable count exceeded" end
+            variableCount += 1
+        end
+        environment[name] = value
+        return true
+    end
+    local function unset(name)
+        if environment[name] ~= nil then
+            environment[name] = nil
+            variableCount -= 1
+        end
     end
 
-    local instructionCount = 0
-    local operationCount = 0
-    local totalWait = 0
-
-    -- ==========================================
-    -- EVALUATE ARGUMENTS
-    -- ==========================================
-
-    local function evaluateArgument(argument, environment)
-        if type(argument) ~= "table" then
-            return nil, "Invalid argument"
-        end
-
-        if argument.Type == "Literal" then
-            return argument.Value
-
-        elseif argument.Type == "Variable" then
-            local value = environment[argument.Name]
-
-            if value == nil then
-                return nil,
-                    "Undefined variable: " .. tostring(argument.Name)
+    local evaluate
+    evaluate = function(node, depth)
+        depth = depth or 0
+        if depth > MAX_EXPRESSION_DEPTH then return nil, "Expression too deeply nested" end
+        if type(node) ~= "table" then return nil, "Invalid expression" end
+        if node.Type == "Literal" then
+            if type(node.Value) == "number" and not isFiniteNumber(node.Value) then
+                return nil, "Numeric literal out of range"
             end
-
-            return value
+            return node.Value
+        elseif node.Type == "Variable" then
+            if environment[node.Name] == nil then
+                return nil, "Undefined variable: " .. tostring(node.Name)
+            end
+            return environment[node.Name]
+        elseif node.Type == "Condition" then
+            if node.Method == "is_empty" then
+                if type(farmService.IsTileEmpty) ~= "function" then return nil, "Missing FarmService:IsTileEmpty()" end
+                local result = farmService:IsTileEmpty()
+                if type(result) ~= "boolean" then return nil, "is_empty must return Boolean" end
+                return result
+            elseif node.Method == "is_ready" then
+                if type(farmService.IsCropReady) ~= "function" then return nil, "Missing FarmService:IsCropReady()" end
+                local result = farmService:IsCropReady()
+                if type(result) ~= "boolean" then return nil, "is_ready must return Boolean" end
+                return result
+            end
+            return nil, "Unknown farm query"
+        elseif node.Type == "NotExpression" then
+            local v, err = evaluate(node.Operand, depth + 1)
+            if err then return nil, err end
+            if type(v) ~= "boolean" then return nil, "not expects Boolean" end
+            return not v
+        elseif node.Type == "UnaryExpression" then
+            local v, err = evaluate(node.Operand, depth + 1)
+            if err then return nil, err end
+            if not isFiniteNumber(v) then return nil, "Unary arithmetic expects number" end
+            if node.Operator == "+" then return v end
+            if node.Operator == "-" then return -v end
+            return nil, "Unsupported unary operator"
+        elseif node.Type == "BinaryExpression" then
+            if node.Operator ~= "and" and node.Operator ~= "or" then return nil, "Unknown Boolean operator" end
+            local left, err = evaluate(node.Left, depth + 1)
+            if err then return nil, err end
+            if type(left) ~= "boolean" then return nil, "Boolean operator expects Boolean" end
+            if node.Operator == "and" and not left then return false end
+            if node.Operator == "or" and left then return true end
+            local right, rightErr = evaluate(node.Right, depth + 1)
+            if rightErr then return nil, rightErr end
+            if type(right) ~= "boolean" then return nil, "Boolean operator expects Boolean" end
+            return right
+        elseif node.Type == "ArithmeticExpression" or node.Type == "ComparisonExpression" then
+            local left, leftErr = evaluate(node.Left, depth + 1)
+            if leftErr then return nil, leftErr end
+            local right, rightErr = evaluate(node.Right, depth + 1)
+            if rightErr then return nil, rightErr end
+            local op = node.Operator
+            if node.Type == "ComparisonExpression" then
+                if op == "==" then return left == right end
+                if op == "!=" then return left ~= right end
+                if type(left) ~= "number" or type(right) ~= "number" then
+                    return nil, "Ordered comparisons require numbers"
+                end
+                if op == "<" then return left < right end
+                if op == "<=" then return left <= right end
+                if op == ">" then return left > right end
+                if op == ">=" then return left >= right end
+                return nil, "Unknown comparison operator"
+            end
+            if not isFiniteNumber(left) or not isFiniteNumber(right) then
+                return nil, "Arithmetic requires numbers"
+            end
+            local result
+            if op == "+" then result = left + right
+            elseif op == "-" then result = left - right
+            elseif op == "*" then result = left * right
+            elseif op == "/" then
+                if right == 0 then return nil, "Division by zero" end
+                result = left / right
+            else return nil, "Unknown arithmetic operator" end
+            if not isFiniteNumber(result) then return nil, "Arithmetic result out of range" end
+            return result
         end
-
-        return nil, "Unknown argument type"
+        return nil, "Unsupported expression node: " .. tostring(node.Type)
     end
 
-    -- ==========================================
-    -- BUILD ROBOT COMMAND
-    -- ==========================================
-
-    local function buildCommand(node, environment)
-        if node.Object ~= "robot" then
-            return nil, "Invalid function object"
+    local function buildCommand(node)
+        if node.Object ~= "robot" then return nil, "Only robot commands are supported" end
+        local signature = METHODS[node.Method]
+        if not signature then return nil, "Unknown robot method: " .. tostring(node.Method) end
+        if type(node.Arguments) ~= "table" or #node.Arguments ~= #signature then
+            return nil, "Wrong number of arguments for " .. node.Method
         end
-
-        local signature = METHOD_SIGNATURES[node.Method]
-
-        if not signature then
-            return nil, "Unknown robot method"
-        end
-
-        if type(node.Arguments) ~= "table"
-            or #node.Arguments ~= #signature then
-            return nil, "Invalid argument count"
-        end
-
-        local args = {}
-
-        for index, expectedType in ipairs(signature) do
-            local value, err = evaluateArgument(
-                node.Arguments[index],
-                environment
-            )
-
-            if err then
-                return nil, err
-            end
-
+        local values = {}
+        for i, expectedType in ipairs(signature) do
+            local value, err = evaluate(node.Arguments[i], 0)
+            if err then return nil, err end
             if type(value) ~= expectedType then
-                return nil,
-                    "Invalid argument type for " .. node.Method
+                return nil, ("%s argument %d must be %s"):format(node.Method, i, expectedType)
             end
-
-            args[index] = value
+            values[i] = value
         end
-
         if node.Method == "move_to" then
-            local x = args[1]
-            local z = args[2]
-
-            if x % 1 ~= 0 or z % 1 ~= 0
-                or x < 0 or x >= 5
-                or z < 0 or z >= 5 then
-                return nil, "Invalid MOVE coordinates"
+            local x, z = values[1], values[2]
+            if not isFiniteNumber(x) or not isFiniteNumber(z) or x % 1 ~= 0 or z % 1 ~= 0 then
+                return nil, "MOVE coordinates must be integers"
             end
-
-            return {
-                Action = "MOVE",
-                X = x,
-                Z = z,
-            }
-
+            -- FarmService remains the authoritative source for bounds/ownership.
+            if x < 0 or x >= 5 or z < 0 or z >= 5 then
+                return nil, "MOVE coordinates outside the current 5x5 farm"
+            end
+            return { Action = "MOVE", X = x, Z = z }
         elseif node.Method == "plant" then
-            if args[1] ~= "Carrot"
-                and args[1] ~= "Corn"
-                and args[1] ~= "Pumpkin" then
-                return nil, "Invalid crop type"
-            end
-
-            return {
-                Action = "PLANT",
-                Crop = args[1],
-            }
-
+            if not CROPS[values[1]] then return nil, "Unknown crop type" end
+            return { Action = "PLANT", Crop = values[1] }
         elseif node.Method == "wait" then
-            local seconds = args[1]
-
-            if seconds < 0 or seconds > 60 then
-                return nil, "Invalid wait duration"
+            local seconds = values[1]
+            if not isFiniteNumber(seconds) or seconds < 0 or seconds > 60 then
+                return nil, "WAIT must be between 0 and 60 seconds"
             end
-
-            if totalWait + seconds > MAX_TOTAL_WAIT then
+            if totalWait + seconds > MAX_WAIT_SECONDS then
                 return nil, "Total wait exceeds 120 seconds"
             end
-
-            return {
-                Action = "WAIT",
-                Seconds = seconds,
-            }
-
-        elseif node.Method == "harvest" then
-            return {
-                Action = "HARVEST",
-            }
+            return { Action = "WAIT", Seconds = seconds }
         end
-
-        return nil, "Unsupported robot method"
+        return { Action = "HARVEST" }
     end
-
-    -- ==========================================
-    -- EVALUATE BOOLEAN CONDITIONS
-    -- Supports NOT, AND, OR and farm queries
-    -- ==========================================
-
-    local function evaluateCondition(condition)
-        if type(condition) ~= "table" then
-            return nil, "Invalid condition"
-        end
-
-        -- NOT
-        if condition.Type == "NotExpression" then
-            local value, err = evaluateCondition(
-                condition.Operand
-            )
-
-            if err then
-                return nil, err
-            end
-
-            return not value
-        end
-
-        -- AND / OR
-        if condition.Type == "BinaryExpression" then
-            local left, err = evaluateCondition(
-                condition.Left
-            )
-
-            if err then
-                return nil, err
-            end
-
-            if type(left) ~= "boolean" then
-                return nil, "Expected Boolean condition"
-            end
-
-            if condition.Operator == "and" then
-                -- Short circuit: false AND anything = false
-                if not left then
-                    return false
-                end
-
-                return evaluateCondition(condition.Right)
-
-            elseif condition.Operator == "or" then
-                -- Short circuit: true OR anything = true
-                if left then
-                    return true
-                end
-
-                return evaluateCondition(condition.Right)
-            end
-
-            return nil, "Unknown Boolean operator"
-        end
-
-        -- FARM STATE QUERIES
-        if condition.Type == "Condition" then
-            if condition.Method == "is_empty" then
-                return farmService:IsTileEmpty()
-
-            elseif condition.Method == "is_ready" then
-                return farmService:IsCropReady()
-            end
-
-            return nil,
-                "Unknown condition: "
-                .. tostring(condition.Method)
-        end
-
-        return nil, "Unknown condition node"
-    end
-
-    -- ==========================================
-    -- EXECUTE STATEMENT BLOCKS
-    -- ==========================================
 
     local executeBlock
-
-    executeBlock = function(body, environment, depth)
-        if depth > MAX_NESTING_DEPTH then
-            return false, "Maximum nesting depth exceeded"
-        end
-
-        if type(body) ~= "table" then
-            return false, "Invalid statement block"
-        end
-
+    executeBlock = function(body, depth)
+        if depth > MAX_NESTING then return false, "Maximum block nesting exceeded" end
+        if type(body) ~= "table" then return false, "Invalid statement block" end
         for _, node in ipairs(body) do
-            if type(node) ~= "table" then
-                return false, "Invalid AST node"
-            end
-
-            operationCount += 1
-
-            if operationCount > MAX_OPERATIONS then
-                return false, "Maximum operation count exceeded"
-            end
-
-            -- ======================================
-            -- ROBOT FUNCTION CALL
-            -- ======================================
-
-            if node.Type == "FunctionCall" then
-                if instructionCount >= MAX_INSTRUCTIONS then
-                    return false,
-                        "Maximum instruction count exceeded"
-                end
-
-                local command, err = buildCommand(
-                    node,
-                    environment
-                )
-
-                if not command then
-                    return false, err
-                end
-
-                if command.Action == "WAIT" then
-                    totalWait += command.Seconds
-                end
-
-                instructionCount += 1
-
-                if onProgress then
-                    onProgress(instructionCount, command)
-                end
-
-                local success = farmService:ExecuteCommand(command)
-
+            local allowed, budgetError = consumeOperation()
+            if not allowed then return false, budgetError end
+            if type(node) ~= "table" then return false, "Invalid statement" end
+            if node.Type == "Assignment" then
+                local value, err = evaluate(node.Value, 0)
+                if err then return false, err end
+                local ok, assignError = assign(node.Name, value)
+                if not ok then return false, assignError end
+            elseif node.Type == "FunctionCall" then
+                if instructions >= MAX_INSTRUCTIONS then return false, "Instruction budget exceeded (100)" end
+                local command, err = buildCommand(node)
+                if not command then return false, err end
+                instructions += 1
+                if onProgress then onProgress(instructions, command) end
+                local success, commandError = farmService:ExecuteCommand(command)
                 if not success then
-                    return false,
-                        "Instruction "
-                        .. instructionCount
-                        .. " failed"
+                    return false, commandError or ("Robot instruction %d failed"):format(instructions)
                 end
-
+                if command.Action == "WAIT" then totalWait += command.Seconds end
                 task.wait(0.3)
-
-            -- ======================================
-            -- FOR LOOP
-            -- ======================================
-
-            elseif node.Type == "ForLoop" then
-                local count = node.Count
-
-                if type(count) ~= "number"
-                    or count % 1 ~= 0
-                    or count < 0
-                    or count > MAX_ITERATIONS then
-                    return false, "Invalid range count"
-                end
-
-                if type(node.Variable) ~= "string" then
-                    return false, "Invalid loop variable"
-                end
-
-                for i = 0, count - 1 do
-                    local childEnvironment = table.clone(environment)
-                    childEnvironment[node.Variable] = i
-
-                    local ok, err = executeBlock(
-                        node.Body,
-                        childEnvironment,
-                        depth + 1
-                    )
-
-                    if not ok then
-                        return false, err
-                    end
-                end
-
-            -- ======================================
-            -- IF / ELSE
-            -- ======================================
-
             elseif node.Type == "IfStatement" then
-                local result, err = evaluateCondition(
-                    node.Condition
-                )
-
-                if err then
-                    return false, err
+                local condition, err = evaluate(node.Condition, 0)
+                if err then return false, err end
+                if type(condition) ~= "boolean" then return false, "if condition must be Boolean" end
+                local selected = condition and node.ThenBody or (node.ElseBody or {})
+                local ok, branchError = executeBlock(selected, depth + 1)
+                if not ok then return false, branchError end
+            elseif node.Type == "ForLoop" then
+                local args = node.RangeArguments
+                if type(args) ~= "table" or #args < 1 or #args > 3 then return false, "Invalid range arguments" end
+                local numbers = {}
+                for i, arg in ipairs(args) do
+                    local value, err = evaluate(arg, 0)
+                    if err then return false, err end
+                    if not isFiniteNumber(value) or value % 1 ~= 0 then
+                        return false, "range arguments must be integers"
+                    end
+                    numbers[i] = value
                 end
-
-                local selectedBody
-
-                if result then
-                    selectedBody = node.ThenBody
-                else
-                    selectedBody = node.ElseBody or {}
+                local start, stop, step
+                if #numbers == 1 then start, stop, step = 0, numbers[1], 1
+                elseif #numbers == 2 then start, stop, step = numbers[1], numbers[2], 1
+                else start, stop, step = numbers[1], numbers[2], numbers[3] end
+                if step == 0 then return false, "range step cannot be zero" end
+                local iterations = 0
+                local value = start
+                local prior = environment[node.Variable]
+                -- Scope loop variables while allowing other assignments to persist.
+                while (step > 0 and value < stop) or (step < 0 and value > stop) do
+                    iterations += 1
+                    if iterations > MAX_ITERATIONS then
+                        if prior == nil then unset(node.Variable) else assign(node.Variable, prior) end
+                        return false, "Loop exceeds 20 iterations"
+                    end
+                    local okAssign, assignmentError = assign(node.Variable, value)
+                    if not okAssign then return false, assignmentError end
+                    local ok, loopError = executeBlock(node.Body, depth + 1)
+                    if not ok then
+                        if prior == nil then unset(node.Variable) else assign(node.Variable, prior) end
+                        return false, loopError
+                    end
+                    value += step
                 end
-
-                local ok, blockError = executeBlock(
-                    selectedBody,
-                    environment,
-                    depth + 1
-                )
-
-                if not ok then
-                    return false, blockError
+                if prior == nil then unset(node.Variable) else assign(node.Variable, prior) end
+            elseif node.Type == "WhileLoop" then
+                local iterations = 0
+                while true do
+                    local okBudget, errorBudget = consumeOperation()
+                    if not okBudget then return false, errorBudget end
+                    local condition, err = evaluate(node.Condition, 0)
+                    if err then return false, err end
+                    if type(condition) ~= "boolean" then return false, "while condition must be Boolean" end
+                    if not condition then break end
+                    iterations += 1
+                    if iterations > MAX_ITERATIONS then return false, "while loop exceeds 20 iterations" end
+                    local ok, loopError = executeBlock(node.Body, depth + 1)
+                    if not ok then return false, loopError end
                 end
-
             else
-                return false,
-                    "Unsupported AST node: "
-                    .. tostring(node.Type)
+                return false, "Unsupported statement: " .. tostring(node.Type)
             end
         end
-
         return true
     end
 
-    -- ==========================================
-    -- EXECUTE PROGRAM
-    -- ==========================================
-
-    local success, err = executeBlock(
-        ast.Body,
-        {},
-        0
-    )
-
-    if not success then
-        return false, err
-    end
-
-    if instructionCount == 0 then
-        return false, "Program has no executed instructions"
-    end
-
+    local success, err = executeBlock(ast.Body, 0)
+    if not success then return false, err end
+    if instructions == 0 then return false, "Program completed without any robot commands" end
     return true
 end
 
--- Required ModuleScript return value
 return Interpreter
