@@ -35,6 +35,23 @@ local SELL_PRICES = {
     Pumpkin = 25,
 }
 
+-- Server-authoritative shared-farm expansion prices. No per-player ownership yet.
+local EXPANSION_LEVELS = {
+    {Size = 5, Price = 0},
+    {Size = 7, Price = 250},
+    {Size = 10, Price = 750},
+    {Size = 15, Price = 2000},
+}
+
+local function getExpansionIndex(size)
+    for index, tier in ipairs(EXPANSION_LEVELS) do
+        if tier.Size == size then
+            return index
+        end
+    end
+    return nil
+end
+
 local CropColors = {
     Carrot = Color3.fromRGB(255, 140, 0),
     Corn = Color3.fromRGB(255, 220, 60),
@@ -64,6 +81,30 @@ function FarmService:Init()
     coins.Value = 0
     self.CoinsValue = coins
 
+    -- These replicated values power the independent shop UI.
+    local sizeValue = ReplicatedStorage:FindFirstChild("FarmSize")
+    if sizeValue then
+        assert(sizeValue:IsA("IntValue"), "FarmSize must be an IntValue")
+    else
+        sizeValue = Instance.new("IntValue")
+        sizeValue.Name = "FarmSize"
+        sizeValue.Parent = ReplicatedStorage
+    end
+    sizeValue.Value = self.FarmState.Width
+    self.FarmSizeValue = sizeValue
+
+    local purchaseRemote = ReplicatedStorage:FindFirstChild("PurchaseFarmExpansion")
+    if purchaseRemote then
+        assert(purchaseRemote:IsA("RemoteFunction"),
+            "PurchaseFarmExpansion must be a RemoteFunction")
+    else
+        purchaseRemote = Instance.new("RemoteFunction")
+        purchaseRemote.Name = "PurchaseFarmExpansion"
+        purchaseRemote.Parent = ReplicatedStorage
+    end
+    self.PurchaseFarmExpansionRemote = purchaseRemote
+    self.ExpansionPurchaseBusy = false
+
     local remote = Instance.new("RemoteEvent")
     remote.Name = "RunRobotProgram"
     remote.Parent = ReplicatedStorage
@@ -72,7 +113,10 @@ function FarmService:Init()
 end
 
 function FarmService:Start()
-    self.FarmModel = FarmGrid.Generate()
+    self.FarmModel = FarmGrid.Generate(
+        self.FarmState.Width,
+        self.FarmState.Depth
+    )
     self.FarmModel.Parent = workspace
 
     self:CreateRobot()
@@ -110,6 +154,15 @@ function FarmService:Start()
     -- The old OnServerEvent handler has been removed so Run does not execute twice.
     local EditorServer = require(script.Parent.Parent.EditorServer)
     EditorServer.Bind(self)
+
+    -- Clients request only "purchase". The server decides the next size
+    -- and cost; clients cannot supply prices or arbitrary grid dimensions.
+    self.PurchaseFarmExpansionRemote.OnServerInvoke = function(player, action)
+        if action ~= "purchase" then
+            return {Success = false, Message = "Invalid shop action."}
+        end
+        return self:PurchaseNextExpansion(player)
+    end
 
     print("[FarmService] EditorServer initialized!")
     print("[FarmService] Robot programming ready!")
@@ -154,8 +207,8 @@ end
 
 
 function FarmService:UpdateCrops()
-    for x = 0, FarmGridConfig.Width - 1 do
-        for z = 0, FarmGridConfig.Depth - 1 do
+    for x = 0, self.FarmState.Width - 1 do
+        for z = 0, self.FarmState.Depth - 1 do
             local tile = self.FarmState:GetTile(x, z)
 
             -- Only update crops that haven't fully grown
@@ -552,6 +605,96 @@ function FarmService:IsCropReady(): boolean
     end
 
     return tile.State == TileState.Ready
+end
+
+-- Expand the shared farm without resetting existing crops or the economy.
+-- Used by the upcoming server-authorized expansion purchase handler.
+function FarmService:ExpandFarm(newWidth: number, newDepth: number): (boolean, string?)
+    if not self.FarmModel then
+        return false, "Farm model has not been created."
+    end
+
+    -- Expand visible tiles first, then the backing state. Both modules validate
+    -- dimensions; no existing tiles or crop models are destroyed.
+    local visualSuccess, visualError = FarmGrid.Expand(
+        self.FarmModel,
+        newWidth,
+        newDepth
+    )
+
+    if not visualSuccess then
+        return false, visualError
+    end
+
+    local stateSuccess, stateError = self.FarmState:Expand(
+        newWidth,
+        newDepth
+    )
+    if not stateSuccess then
+        warn("[FarmService] Farm state expansion failed:", stateError)
+        return false, stateError
+    end
+
+    print(string.format(
+        "[FarmService] Expanded farm to %dx%d",
+        self.FarmState.Width,
+        self.FarmState.Depth
+    ))
+    return true
+end
+
+-- Purchase only the next configured upgrade. This is one shared balance/farm;
+-- purchases affect every player in this server, pending player-owned farms.
+function FarmService:PurchaseNextExpansion(player)
+    if self.ExpansionPurchaseBusy then
+        return {Success = false, Message = "Another expansion is in progress."}
+    end
+    self.ExpansionPurchaseBusy = true
+
+    local ok, response = pcall(function()
+        local currentSize = self.FarmState.Width
+        if self.FarmState.Depth ~= currentSize then
+            return {Success = false, Message = "Farm must be square to upgrade."}
+        end
+        local index = getExpansionIndex(currentSize)
+        if not index then
+            return {Success = false, Message = "Current farm size is not an upgrade tier."}
+        end
+        local nextTier = EXPANSION_LEVELS[index + 1]
+        if not nextTier then
+            return {Success = false, Message = "Farm is already at maximum size."}
+        end
+        if self.CoinsValue.Value < nextTier.Price then
+            return {
+                Success = false,
+                Message = string.format("Need %d more coins.",
+                    nextTier.Price - self.CoinsValue.Value),
+            }
+        end
+
+        -- No charge until the live grid and its state have both expanded.
+        local expanded, reason = self:ExpandFarm(nextTier.Size, nextTier.Size)
+        if not expanded then
+            return {Success = false, Message = reason or "Farm expansion failed."}
+        end
+        self.CoinsValue.Value -= nextTier.Price
+        self.FarmSizeValue.Value = nextTier.Size
+        print(string.format("[Economy] %s purchased farm %dx%d for %d coins",
+            player.Name, nextTier.Size, nextTier.Size, nextTier.Price))
+        return {
+            Success = true,
+            Message = string.format("Farm expanded to %dx%d!", nextTier.Size, nextTier.Size),
+            Size = nextTier.Size,
+            Balance = self.CoinsValue.Value,
+        }
+    end)
+
+    self.ExpansionPurchaseBusy = false
+    if not ok then
+        warn("[FarmService] Expansion purchase error:", response)
+        return {Success = false, Message = "Expansion failed. Check server Output."}
+    end
+    return response
 end
 
 return FarmService
