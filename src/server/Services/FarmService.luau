@@ -11,14 +11,7 @@ local FarmGridConfig = require(Config.FarmGridConfig)
 local RobotModel = require(script.Parent.Parent.RobotModel)
 local CropVisuals = require(script.Parent.Parent.CropVisuals)
 
-local Language = ReplicatedStorage.Shared.Language
-
-local Tokenizer = require(Language.Tokenizer)
-local Parser = require(Language.Parser)
-
-local Interpreter = require(
-    script.Parent.Parent.Language.Interpreter
-)
+-- Tokenization, parsing, and interpretation are now handled by EditorServer.
 
 local CropConfig = require(
     ReplicatedStorage.Shared.Config.CropConfig
@@ -33,6 +26,14 @@ local GridUtils = require(
 )
 
 local FarmService = {}
+
+-- Phase 5.1 prototype economy: one shared farm and one shared balance.
+-- These values are deliberately server-owned; clients only display the balance.
+local SELL_PRICES = {
+    Carrot = 5,
+    Corn = 12,
+    Pumpkin = 25,
+}
 
 local CropColors = {
     Carrot = Color3.fromRGB(255, 140, 0),
@@ -50,6 +51,19 @@ function FarmService:Init()
     self.HarvestCount = 0
     self.IsRunning = false
 
+    -- Replicated IntValue lets every client see the current server balance.
+    -- No DataStore yet: this resets at the beginning of each server session.
+    local coins = ReplicatedStorage:FindFirstChild("FarmCoins")
+    if coins then
+        assert(coins:IsA("IntValue"), "FarmCoins must be an IntValue")
+    else
+        coins = Instance.new("IntValue")
+        coins.Name = "FarmCoins"
+        coins.Parent = ReplicatedStorage
+    end
+    coins.Value = 0
+    self.CoinsValue = coins
+
     local remote = Instance.new("RemoteEvent")
     remote.Name = "RunRobotProgram"
     remote.Parent = ReplicatedStorage
@@ -63,6 +77,8 @@ function FarmService:Start()
 
     self:CreateRobot()
     self:MoveRobot(0, 0)
+    self.RobotX = 0
+    self.RobotZ = 0
     self.PropellerConnection = RobotModel.StartPropellers(self.Robot)
 
     task.spawn(function()
@@ -89,103 +105,13 @@ function FarmService:Start()
     end)
 
     
-    self.ProgramRemote.OnServerEvent:Connect(function(player, source)
-        -- Prevent multiple programs from controlling the same drone
-        if self.IsRunning then
-            self.ProgramRemote:FireClient(
-                player,
-                "Robot is already running!"
-            )
-            return
-        end
+    -- Bind the new editor bridge exactly once. It reuses RunRobotProgram and
+    -- creates StopRobotProgram and ProgramStorage in ReplicatedStorage.
+    -- The old OnServerEvent handler has been removed so Run does not execute twice.
+    local EditorServer = require(script.Parent.Parent.EditorServer)
+    EditorServer.Bind(self)
 
-        -- Validate submitted source size
-        if type(source) ~= "string" or #source > 2000 then
-            self.ProgramRemote:FireClient(
-                player,
-                "Invalid program or program too long."
-            )
-            return
-        end
-
-        -- Step 1: Tokenize source code
-        local tokens, tokenError = Tokenizer.Tokenize(source)
-
-        if not tokens then
-            self.ProgramRemote:FireClient(player, tokenError)
-            return
-        end
-
-        -- Step 2: Parse tokens into an AST
-        local ast, parseError = Parser.Parse(tokens)
-
-        if not ast then
-            self.ProgramRemote:FireClient(player, parseError)
-            return
-        end
-
-        -- Step 3: Execute program
-        self.IsRunning = true
-
-        task.spawn(function()
-            local ok, success, executionError = pcall(function()
-                self.RobotX = 0
-                self.RobotZ = 0
-
-                self:MoveRobot(0, 0)
-
-                return Interpreter.Execute(
-                    ast,
-                    self,
-                    function(index, command)
-                        local description = command.Action
-
-                        if command.Action == "MOVE" then
-                            description = string.format(
-                                "MOVE %d %d",
-                                command.X,
-                                command.Z
-                            )
-                        elseif command.Action == "PLANT" then
-                            description = "PLANT " .. command.Crop
-                        elseif command.Action == "WAIT" then
-                            description = "WAIT " .. tostring(command.Seconds)
-                        end
-
-                        self.ProgramRemote:FireClient(
-                            player,
-                            "Instruction " .. index .. ": " .. description
-                        )
-                    end
-                )
-            end)
-
-            self.IsRunning = false
-
-            if not ok then
-                warn("[Interpreter]", success)
-
-                self.ProgramRemote:FireClient(
-                    player,
-                    "Program encountered an internal error."
-                )
-
-            elseif success then
-                self.ProgramRemote:FireClient(
-                    player,
-                    "Program completed!"
-                )
-
-            else
-                self.ProgramRemote:FireClient(
-                    player,
-                    executionError or "Program failed."
-                )
-            end
-        end)
-    end)
-
-
+    print("[FarmService] EditorServer initialized!")
     print("[FarmService] Robot programming ready!")
 end
 
@@ -322,7 +248,14 @@ function FarmService:HarvestCrop(x, z)
     self.CropModels[tileKey(x, z)] = nil
     self.FarmState:ClearTile(x, z)
 
+    -- Award coins only after a ready crop was successfully removed.
+    -- A second harvest on the same tile cannot award coins again.
+    local reward = SELL_PRICES[cropType] or 0
+    self.CoinsValue.Value += reward
+
     self.HarvestCount += 1
+    print("[Economy] Earned", reward, "coins from", cropType,
+        "| Balance:", self.CoinsValue.Value)
     self.ProgramRemote:FireAllClients({
         Type = "HarvestUpdate",
         Count = self.HarvestCount,

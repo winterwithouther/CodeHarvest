@@ -1,4 +1,4 @@
-local ReplicatedStorage = game:getService("ReplicatedStorage")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local FarmGridConfig = require(
     ReplicatedStorage.Shared.Config.FarmGridConfig
