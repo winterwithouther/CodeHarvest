@@ -71,6 +71,9 @@ function FarmInstance.new(player, origin, stored)
     self.HarvestCount = 0
     self.IsRunning = false
     self.ExpansionPurchaseBusy = false
+    self.MovementLevel = 0
+    self.FarmingLevel = 0
+    self.RobotUpgradeConfig = require(ReplicatedStorage.Shared.Config.RobotUpgradeConfig)
     self.RobotX, self.RobotZ = 0, 0
     self.StoredCrops = stored and stored.Crops or nil
     return self
@@ -298,7 +301,9 @@ function FarmInstance:MoveRobot(x, z)
         startCFrame.Position - targetCFrame.Position
     ).Magnitude
 
-    local duration = math.clamp(distance / 12, 0.15, 1.5)
+    local movementTier = self.RobotUpgradeConfig.Movement[self.MovementLevel + 1]
+    local speedMultiplier = movementTier and movementTier.SpeedMultiplier or 1
+    local duration = math.clamp(distance / (12 * speedMultiplier), 0.15, 1.5)
 
     local progress = Instance.new("NumberValue")
     local connection = progress.Changed:Connect(function(alpha)
@@ -351,6 +356,8 @@ function FarmInstance:ExecuteCommand(command)
         print("[Robot] Moved to", command.X, command.Z)
 
     elseif action == "PLANT" then
+        local farmTier = self.RobotUpgradeConfig.Farming[self.FarmingLevel + 1]
+        task.wait(0.4 * (farmTier and farmTier.ActionMultiplier or 1))
         local success = self:PlantCrop(
             self.RobotX,
             self.RobotZ,
@@ -361,6 +368,8 @@ function FarmInstance:ExecuteCommand(command)
         return success
 
     elseif action == "HARVEST" then
+        local farmTier = self.RobotUpgradeConfig.Farming[self.FarmingLevel + 1]
+        task.wait(0.4 * (farmTier and farmTier.ActionMultiplier or 1))
         local success = self:HarvestCrop(
             self.RobotX,
             self.RobotZ

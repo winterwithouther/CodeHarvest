@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local DataStoreService = game:GetService("DataStoreService")
 local FarmGridConfig = require(ReplicatedStorage.Shared.Config.FarmGridConfig)
+local RobotUpgradeConfig = require(ReplicatedStorage.Shared.Config.RobotUpgradeConfig)
 local CropConfig = require(ReplicatedStorage.Shared.Config.CropConfig)
 local TileState = require(ReplicatedStorage.Shared.Config.TileState)
 local FarmInstance = require(script.Parent.Parent.FarmInstance)
@@ -43,6 +44,7 @@ function FarmService:Init()
     self.FarmRoot=getOrMake("Folder","PlayerFarms",workspace)
     self.ProgramRemote=getOrMake("RemoteEvent","RunRobotProgram",ReplicatedStorage)
     self.PurchaseFarmExpansionRemote=getOrMake("RemoteFunction","PurchaseFarmExpansion",ReplicatedStorage)
+    self.PurchaseRobotUpgradeRemote=getOrMake("RemoteFunction","PurchaseRobotUpgrade",ReplicatedStorage)
 end
 
 function FarmService:GetFarm(player)
@@ -76,6 +78,14 @@ function FarmService:Join(player)
     farm.CoinsValue.Value=safeCoins(data)
     farm.HarvestValue.Value=math.max(0,math.floor(tonumber(data.HarvestCount) or 0))
     farm.HarvestCount=farm.HarvestValue.Value
+    local moveLevel = tonumber(data.MovementLevel) or 0
+    local farmLevel = tonumber(data.FarmingLevel) or 0
+    farm.MovementLevel = math.clamp(math.floor(moveLevel), 0, #RobotUpgradeConfig.Movement - 1)
+    farm.FarmingLevel = math.clamp(math.floor(farmLevel), 0, #RobotUpgradeConfig.Farming - 1)
+    farm.MovementLevelValue = getOrMake("IntValue", "MovementLevel", player.FarmData)
+    farm.FarmingLevelValue = getOrMake("IntValue", "FarmingLevel", player.FarmData)
+    farm.MovementLevelValue.Value = farm.MovementLevel
+    farm.FarmingLevelValue.Value = farm.FarmingLevel
     farm.LoadSucceeded=ok
     local folder=Instance.new("Folder")
     folder.Name="Farm_"..player.UserId
@@ -134,7 +144,8 @@ function FarmService:Snapshot(farm)
         end
     end
     return {Version=1,Coins=farm.CoinsValue.Value,Size=farm.FarmState.Width,
-        HarvestCount=farm.HarvestCount,Crops=crops}
+        HarvestCount=farm.HarvestCount,Crops=crops,
+        MovementLevel=farm.MovementLevel,FarmingLevel=farm.FarmingLevel}
 end
 
 function FarmService:Save(player)
@@ -182,11 +193,43 @@ function FarmService:PurchaseNextExpansion(player)
     return ok and result or {Success=false,Message="Server purchase error."}
 end
 
+
+-- Authoritative player-owned upgrade purchase. Never trust a client-supplied price or level.
+function FarmService:PurchaseNextRobotUpgrade(player, upgradeName)
+    local farm = self.Farms[player]
+    if not farm then return {Success=false,Message="Your farm is still loading."} end
+    if farm.RobotUpgradeBusy then return {Success=false,Message="Purchase already in progress."} end
+    if upgradeName ~= "Movement" and upgradeName ~= "Farming" then
+        return {Success=false,Message="Unknown upgrade."}
+    end
+    farm.RobotUpgradeBusy = true
+    local ok, result = pcall(function()
+        local tiers = RobotUpgradeConfig[upgradeName]
+        local levelKey = upgradeName .. "Level"
+        local current = farm[levelKey]
+        local nextTier = tiers[current + 2]
+        if not nextTier then return {Success=false,Message="This upgrade is maxed out."} end
+        if farm.CoinsValue.Value < nextTier.Price then
+            return {Success=false,Message="Need " .. (nextTier.Price - farm.CoinsValue.Value) .. " more coins."}
+        end
+        farm.CoinsValue.Value -= nextTier.Price
+        farm[levelKey] = current + 1
+        farm[levelKey .. "Value"].Value = farm[levelKey]
+        return {Success=true,Message=upgradeName .. " upgraded to level " .. farm[levelKey] .. "!"}
+    end)
+    farm.RobotUpgradeBusy = false
+    if not ok then warn("[FarmService] Robot upgrade error:", result) end
+    return ok and result or {Success=false,Message="Server purchase error."}
+end
+
 function FarmService:Start()
     EditorServer.Bind(self)
     self.PurchaseFarmExpansionRemote.OnServerInvoke=function(player,action)
         if action~="purchase" then return {Success=false,Message="Invalid shop action."} end
         return self:PurchaseNextExpansion(player)
+    end
+    self.PurchaseRobotUpgradeRemote.OnServerInvoke = function(player, upgradeName)
+        return self:PurchaseNextRobotUpgrade(player, upgradeName)
     end
     Players.PlayerAdded:Connect(function(player) task.spawn(function() self:Join(player) end) end)
     Players.PlayerRemoving:Connect(function(player) self:Leave(player) end)
