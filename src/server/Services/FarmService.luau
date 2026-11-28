@@ -1,700 +1,202 @@
-
+-- Multiplayer manager: owns individual FarmInstance objects and save/load.
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
-
-local FarmGrid = require(script.Parent.Parent.FarmGrid)
-local FarmState = require(script.Parent.Parent.FarmState)
-
-local Config = ReplicatedStorage.Shared.Config
-local FarmGridConfig = require(Config.FarmGridConfig)
-
-local RobotModel = require(script.Parent.Parent.RobotModel)
-local CropVisuals = require(script.Parent.Parent.CropVisuals)
-
--- Tokenization, parsing, and interpretation are now handled by EditorServer.
-
-local CropConfig = require(
-    ReplicatedStorage.Shared.Config.CropConfig
-)
-
-local TileState = require(
-    ReplicatedStorage.Shared.Config.TileState
-)
-
-local GridUtils = require(
-    ReplicatedStorage.Shared.Utils.GridUtils
-)
+local DataStoreService = game:GetService("DataStoreService")
+local FarmGridConfig = require(ReplicatedStorage.Shared.Config.FarmGridConfig)
+local CropConfig = require(ReplicatedStorage.Shared.Config.CropConfig)
+local TileState = require(ReplicatedStorage.Shared.Config.TileState)
+local FarmInstance = require(script.Parent.Parent.FarmInstance)
+local EditorServer = require(script.Parent.Parent.EditorServer)
 
 local FarmService = {}
-
--- Phase 5.1 prototype economy: one shared farm and one shared balance.
--- These values are deliberately server-owned; clients only display the balance.
-local SELL_PRICES = {
-    Carrot = 5,
-    Corn = 12,
-    Pumpkin = 25,
-}
-
--- Server-authoritative shared-farm expansion prices. No per-player ownership yet.
-local EXPANSION_LEVELS = {
-    {Size = 5, Price = 0},
-    {Size = 7, Price = 250},
-    {Size = 10, Price = 750},
-    {Size = 15, Price = 2000},
-}
-
-local function getExpansionIndex(size)
-    for index, tier in ipairs(EXPANSION_LEVELS) do
-        if tier.Size == size then
-            return index
-        end
-    end
-    return nil
+local STORE = DataStoreService:GetDataStore("GrowABot_PlayerFarms_v1")
+local TIERS = {{Size=5, Price=0},{Size=7, Price=250},{Size=10, Price=750},{Size=15, Price=2000}}
+local MAX_CROPS = 225
+local function getOrMake(class,name,parent)
+    local item=parent:FindFirstChild(name)
+    if not item then item=Instance.new(class);item.Name=name;item.Parent=parent end
+    assert(item:IsA(class),name.." has unexpected class")
+    return item
 end
-
-local CropColors = {
-    Carrot = Color3.fromRGB(255, 140, 0),
-    Corn = Color3.fromRGB(255, 220, 60),
-    Pumpkin = Color3.fromRGB(230, 110, 20),
-}
-
-local function tileKey(x, z)
-    return x .. "_" .. z
+local function findTier(size)
+    for i,tier in ipairs(TIERS) do
+        if tier.Size==size then return i end
+    end
+end
+local function key(player) return "farm_"..tostring(player.UserId) end
+local function safeSize(data)
+    local size=type(data)=="table" and data.Size or nil
+    if type(size)=="number" and findTier(size) then return size end
+    return 5
+end
+local function safeCoins(data)
+    local coins=type(data)=="table" and data.Coins or 0
+    if type(coins)~="number" or coins~=coins then return 0 end
+    return math.clamp(math.floor(coins),0,1000000000)
 end
 
 function FarmService:Init()
-    self.FarmState = FarmState.new()
-    self.CropModels = {}
-    self.HarvestCount = 0
-    self.IsRunning = false
+    self.Farms={}
+    self.JoinCounter=0
+    self.LoadOk={}
+    self.Saving={}
+    self.FarmRoot=getOrMake("Folder","PlayerFarms",workspace)
+    self.ProgramRemote=getOrMake("RemoteEvent","RunRobotProgram",ReplicatedStorage)
+    self.PurchaseFarmExpansionRemote=getOrMake("RemoteFunction","PurchaseFarmExpansion",ReplicatedStorage)
+end
 
-    -- Replicated IntValue lets every client see the current server balance.
-    -- No DataStore yet: this resets at the beginning of each server session.
-    local coins = ReplicatedStorage:FindFirstChild("FarmCoins")
-    if coins then
-        assert(coins:IsA("IntValue"), "FarmCoins must be an IntValue")
-    else
-        coins = Instance.new("IntValue")
-        coins.Name = "FarmCoins"
-        coins.Parent = ReplicatedStorage
+function FarmService:GetFarm(player)
+    return self.Farms[player]
+end
+
+function FarmService:GetSpawnOrigin(index)
+    -- Separate farm footprints by 110 studs, enough for a 15x15 grid.
+    local column=(index-1)%4
+    local row=math.floor((index-1)/4)
+    return FarmGridConfig.Origin+Vector3.new(column*110,0,row*110)
+end
+
+function FarmService:Load(player)
+    local ok,result=pcall(function() return STORE:GetAsync(key(player)) end)
+    if not ok then warn("[FarmService] Load failed for",player.UserId,result) end
+    return ok, (ok and type(result)=="table") and result or {}
+end
+
+function FarmService:Join(player)
+    if self.Farms[player] or not player.Parent then return end
+    local ok,data=self:Load(player)
+    if not player.Parent then return end
+    self.JoinCounter+=1
+    local origin=self:GetSpawnOrigin(self.JoinCounter)
+    local farm=FarmInstance.new(player,origin,data)
+    farm.ProgramRemote=self.ProgramRemote
+    farm.CoinsValue=getOrMake("IntValue","FarmCoins",getOrMake("Folder","FarmData",player))
+    farm.FarmSizeValue=getOrMake("IntValue","FarmSize",player.FarmData)
+    farm.HarvestValue=getOrMake("IntValue","HarvestCount",player.FarmData)
+    farm.CoinsValue.Value=safeCoins(data)
+    farm.HarvestValue.Value=math.max(0,math.floor(tonumber(data.HarvestCount) or 0))
+    farm.HarvestCount=farm.HarvestValue.Value
+    farm.LoadSucceeded=ok
+    local folder=Instance.new("Folder")
+    folder.Name="Farm_"..player.UserId
+    folder:SetAttribute("OwnerUserId",player.UserId)
+    folder.Parent=self.FarmRoot
+    farm.PlayerFarmFolder=folder
+    self.Farms[player]=farm
+    farm.Alive=true
+    farm:Start()
+    local size=safeSize(data)
+    if size>farm.FarmState.Width then
+        local changed,reason=farm:ExpandFarm(size,size)
+        if not changed then warn("[FarmService] Restore size failed:",reason) end
     end
-    coins.Value = 0
-    self.CoinsValue = coins
-
-    -- These replicated values power the independent shop UI.
-    local sizeValue = ReplicatedStorage:FindFirstChild("FarmSize")
-    if sizeValue then
-        assert(sizeValue:IsA("IntValue"), "FarmSize must be an IntValue")
-    else
-        sizeValue = Instance.new("IntValue")
-        sizeValue.Name = "FarmSize"
-        sizeValue.Parent = ReplicatedStorage
+    farm.FarmSizeValue.Value=farm.FarmState.Width
+    -- Restore crops only after expanding the farm.
+    if type(data.Crops)=="table" then
+        for i,entry in ipairs(data.Crops) do
+            if i>MAX_CROPS then break end
+            if type(entry)=="table" and type(entry.x)=="number" and type(entry.z)=="number"
+                and type(entry.crop)=="string" and CropConfig[entry.crop]
+                and farm.FarmState:GetTile(entry.x,entry.z) then
+                if farm:PlantCrop(entry.x,entry.z,entry.crop) then
+                    local tile=farm.FarmState:GetTile(entry.x,entry.z)
+                    local maxTicks=CropConfig[entry.crop].GrowthTicks
+                    tile.GrowthProgress=math.clamp(math.floor(tonumber(entry.growth) or 0),0,maxTicks)
+                    tile.State=tile.GrowthProgress>=maxTicks and TileState.Ready or TileState.Growing
+                    local crop=farm.CropModels[tostring(entry.x).."_"..tostring(entry.z)]
+                    if crop then
+                        local pos=require(ReplicatedStorage.Shared.Utils.GridUtils).GridToWorld(entry.x,entry.z,FarmGridConfig.TileSize,origin)
+                        require(script.Parent.Parent.CropVisuals).SetGrowth(crop,tile.GrowthProgress/maxTicks,pos,FarmGridConfig.TileHeight)
+                    end
+                end
+            end
+        end
     end
-    sizeValue.Value = self.FarmState.Width
-    self.FarmSizeValue = sizeValue
-
-    local purchaseRemote = ReplicatedStorage:FindFirstChild("PurchaseFarmExpansion")
-    if purchaseRemote then
-        assert(purchaseRemote:IsA("RemoteFunction"),
-            "PurchaseFarmExpansion must be a RemoteFunction")
-    else
-        purchaseRemote = Instance.new("RemoteFunction")
-        purchaseRemote.Name = "PurchaseFarmExpansion"
-        purchaseRemote.Parent = ReplicatedStorage
+    local function placeCharacter(character)
+        local root=character:WaitForChild("HumanoidRootPart",8)
+        if root and self.Farms[player]==farm then
+            root.CFrame=CFrame.new(origin+Vector3.new(0,7,-8))
+        end
     end
-    self.PurchaseFarmExpansionRemote = purchaseRemote
-    self.ExpansionPurchaseBusy = false
+    farm.CharacterConnection=player.CharacterAdded:Connect(placeCharacter)
+    if player.Character then task.spawn(placeCharacter,player.Character) end
+    print("[FarmService] Created private farm for",player.UserId)
+end
 
-    local remote = Instance.new("RemoteEvent")
-    remote.Name = "RunRobotProgram"
-    remote.Parent = ReplicatedStorage
+function FarmService:Snapshot(farm)
+    local crops={}
+    for x=0,farm.FarmState.Width-1 do
+        for z=0,farm.FarmState.Depth-1 do
+            local tile=farm.FarmState:GetTile(x,z)
+            if tile and tile.CropType then
+                table.insert(crops,{x=x,z=z,crop=tile.CropType,growth=tile.GrowthProgress})
+            end
+        end
+    end
+    return {Version=1,Coins=farm.CoinsValue.Value,Size=farm.FarmState.Width,
+        HarvestCount=farm.HarvestCount,Crops=crops}
+end
 
-    self.ProgramRemote = remote
+function FarmService:Save(player)
+    local farm=self.Farms[player]
+    if not farm or not farm.LoadSucceeded or self.Saving[player] then return end
+    self.Saving[player]=true
+    local snapshot=self:Snapshot(farm)
+    local ok,err=pcall(function()
+        STORE:UpdateAsync(key(player),function() return snapshot end)
+    end)
+    if not ok then warn("[FarmService] Save failed for",player.UserId,err) end
+    self.Saving[player]=nil
+end
+
+function FarmService:Leave(player)
+    local farm=self.Farms[player]
+    if not farm then return end
+    self:Save(player)
+    if farm.CharacterConnection then farm.CharacterConnection:Disconnect() end
+    farm:Destroy()
+    self.Farms[player]=nil
+end
+
+function FarmService:PurchaseNextExpansion(player)
+    local farm=self.Farms[player]
+    if not farm then return {Success=false,Message="Your farm is still loading."} end
+    if farm.ExpansionPurchaseBusy then return {Success=false,Message="Purchase already in progress."} end
+    farm.ExpansionPurchaseBusy=true
+    local ok,result=pcall(function()
+        local current=farm.FarmState.Width
+        local index=findTier(current)
+        local nextTier=index and TIERS[index+1]
+        if not nextTier then return {Success=false,Message="Maximum farm size reached."} end
+        if farm.CoinsValue.Value<nextTier.Price then
+            return {Success=false,Message="Need "..(nextTier.Price-farm.CoinsValue.Value).." more coins."}
+        end
+        local expanded,reason=farm:ExpandFarm(nextTier.Size,nextTier.Size)
+        if not expanded then return {Success=false,Message=reason or "Expansion failed."} end
+        farm.CoinsValue.Value-=nextTier.Price
+        farm.FarmSizeValue.Value=nextTier.Size
+        return {Success=true,Message="Farm expanded to "..nextTier.Size.."x"..nextTier.Size.."!"}
+    end)
+    farm.ExpansionPurchaseBusy=false
+    if not ok then warn("[FarmService] Purchase failed:",result) end
+    return ok and result or {Success=false,Message="Server purchase error."}
 end
 
 function FarmService:Start()
-    self.FarmModel = FarmGrid.Generate(
-        self.FarmState.Width,
-        self.FarmState.Depth
-    )
-    self.FarmModel.Parent = workspace
-
-    self:CreateRobot()
-    self:MoveRobot(0, 0)
-    self.RobotX = 0
-    self.RobotZ = 0
-    self.PropellerConnection = RobotModel.StartPropellers(self.Robot)
-
-    task.spawn(function()
-        while self.Robot and self.Robot.Parent do
-            if not self.IsMoving and self.RobotIdleBase then
-                local offset = math.sin(os.clock() * 2) * 0.18
-
-                self.Robot:PivotTo(
-                    self.RobotIdleBase
-                        * CFrame.new(0, offset, 0)
-                )
-            end
-
-            task.wait(0.05)
-        end
-    end)
-
-    -- Run the crop growth simulation
-    task.spawn(function()
-        while true do
-            self:UpdateCrops()
-            task.wait(1)
-        end
-    end)
-
-    
-    -- Bind the new editor bridge exactly once. It reuses RunRobotProgram and
-    -- creates StopRobotProgram and ProgramStorage in ReplicatedStorage.
-    -- The old OnServerEvent handler has been removed so Run does not execute twice.
-    local EditorServer = require(script.Parent.Parent.EditorServer)
     EditorServer.Bind(self)
-
-    -- Clients request only "purchase". The server decides the next size
-    -- and cost; clients cannot supply prices or arbitrary grid dimensions.
-    self.PurchaseFarmExpansionRemote.OnServerInvoke = function(player, action)
-        if action ~= "purchase" then
-            return {Success = false, Message = "Invalid shop action."}
-        end
+    self.PurchaseFarmExpansionRemote.OnServerInvoke=function(player,action)
+        if action~="purchase" then return {Success=false,Message="Invalid shop action."} end
         return self:PurchaseNextExpansion(player)
     end
-
-    print("[FarmService] EditorServer initialized!")
-    print("[FarmService] Robot programming ready!")
-end
-
-
-function FarmService:PlantCrop(x, z, cropType)
-    local crop = CropVisuals.Create(cropType)
-
-    if not crop then
-        return false
+    Players.PlayerAdded:Connect(function(player) task.spawn(function() self:Join(player) end) end)
+    Players.PlayerRemoving:Connect(function(player) self:Leave(player) end)
+    for _,player in ipairs(Players:GetPlayers()) do
+        task.spawn(function() self:Join(player) end)
     end
-
-    if not self.FarmState:PlantCrop(x, z, cropType) then
-        crop:Destroy()
-        return false
-    end
-
-    local tilePosition = GridUtils.GridToWorld(
-        x,
-        z,
-        FarmGridConfig.TileSize,
-        FarmGridConfig.Origin
-    )
-
-    crop.Parent = self.FarmModel
-
-    CropVisuals.SetGrowth(
-        crop,
-        0,
-        tilePosition,
-        FarmGridConfig.TileHeight
-    )
-
-    self.CropModels[tileKey(x, z)] = crop
-
-    print("[FarmService] Planted", cropType, x, z)
-
-    return true
-end
-
-
-
-function FarmService:UpdateCrops()
-    for x = 0, self.FarmState.Width - 1 do
-        for z = 0, self.FarmState.Depth - 1 do
-            local tile = self.FarmState:GetTile(x, z)
-
-            -- Only update crops that haven't fully grown
-            if tile.CropType
-                and tile.State ~= TileState.Ready then
-
-                -- Increase growth progress each tick
-                tile.GrowthProgress += 1
-
-                local requiredTicks =
-                    CropConfig[tile.CropType].GrowthTicks
-
-                -- Calculate growth percentage (0 to 1)
-                local progress = math.clamp(
-                    tile.GrowthProgress / requiredTicks,
-                    0,
-                    1
-                )
-
-                -- Retrieve the imported crop model
-                local crop = self.CropModels[tileKey(x, z)]
-
-                if crop then
-                    -- Calculate the tile's world position
-                    local tilePosition = GridUtils.GridToWorld(
-                        x,
-                        z,
-                        FarmGridConfig.TileSize,
-                        FarmGridConfig.Origin
-                    )
-
-                    -- Scale and position the 3D crop model
-                    CropVisuals.SetGrowth(
-                        crop,
-                        progress,
-                        tilePosition,
-                        FarmGridConfig.TileHeight
-                    )
-                end
-
-                -- Check if the crop has finished growing
-                if tile.GrowthProgress >= requiredTicks then
-                    tile.State = TileState.Ready
-
-                    -- Highlight fully grown crops
-                    if crop and not crop:FindFirstChild("ReadyHighlight") then
-                        local highlight = Instance.new("Highlight")
-                        highlight.Name = "ReadyHighlight"
-                        highlight.FillColor = Color3.fromRGB(
-                            255, 230, 100
-                        )
-                        highlight.OutlineColor = Color3.fromRGB(
-                            255, 215, 60
-                        )
-                        highlight.FillTransparency = 0.8
-                        highlight.OutlineTransparency = 0
-                        highlight.Parent = crop
-                    end
-
-                    print(
-                        "[FarmService]",
-                        tile.CropType,
-                        "ready at",
-                        x,
-                        z
-                    )
-                else
-                    tile.State = TileState.Growing
-                end
-            end
-        end
-    end
-end
-
-
-function FarmService:HarvestCrop(x, z)
-    local tile = self.FarmState:GetTile(x, z)
-
-    if not tile or tile.State ~= TileState.Ready then
-        return false
-    end
-
-    local cropType = tile.CropType
-
-    local crop = self.CropModels[tileKey(x, z)]
-    if crop then
-        crop:Destroy()
-    end
-
-    self.CropModels[tileKey(x, z)] = nil
-    self.FarmState:ClearTile(x, z)
-
-    -- Award coins only after a ready crop was successfully removed.
-    -- A second harvest on the same tile cannot award coins again.
-    local reward = SELL_PRICES[cropType] or 0
-    self.CoinsValue.Value += reward
-
-    self.HarvestCount += 1
-    print("[Economy] Earned", reward, "coins from", cropType,
-        "| Balance:", self.CoinsValue.Value)
-    self.ProgramRemote:FireAllClients({
-        Type = "HarvestUpdate",
-        Count = self.HarvestCount,
-    })
-    print(
-        "[FarmService] Harvested",
-        cropType,
-        "| Total:",
-        self.HarvestCount
-    )
-
-    return true
-end
-
-function FarmService:CreateRobot()
-    self.Robot = RobotModel.Create()
-    self.Robot.Parent = workspace
-
-    local boxCFrame, boxSize = self.Robot:GetBoundingBox()
-    local bottomY = boxCFrame.Position.Y - boxSize.Y / 2
-
-    self.RobotBottomOffset =
-        self.Robot:GetPivot().Position.Y - bottomY
-
-    self.IsMoving = false
-end
-
-
-function FarmService:MoveRobot(x, z)
-    self.IsMoving = true
-
-    local position = GridUtils.GridToWorld(
-        x, z,
-        FarmGridConfig.TileSize,
-        FarmGridConfig.Origin
-    )
-
-    local hoverHeight =
-        FarmGridConfig.TileHeight / 2 + 2.5
-
-    local targetCFrame = CFrame.new(
-        position + Vector3.new(
-            0,
-            hoverHeight + self.RobotBottomOffset,
-            0
-        )
-    )
-
-    local startCFrame = self.Robot:GetPivot()
-
-    local distance = (
-        startCFrame.Position - targetCFrame.Position
-    ).Magnitude
-
-    local duration = math.clamp(distance / 12, 0.15, 1.5)
-
-    local progress = Instance.new("NumberValue")
-    local connection = progress.Changed:Connect(function(alpha)
-        self.Robot:PivotTo(
-            startCFrame:Lerp(targetCFrame, alpha)
-        )
+    game:BindToClose(function()
+        for _,player in ipairs(Players:GetPlayers()) do task.spawn(function() self:Save(player) end) end
+        task.wait(2)
     end)
-
-    local tween = TweenService:Create(
-        progress,
-        TweenInfo.new(
-            duration,
-            Enum.EasingStyle.Quad,
-            Enum.EasingDirection.InOut
-        ),
-        {Value = 1}
-    )
-
-    tween:Play()
-    tween.Completed:Wait()
-
-    connection:Disconnect()
-    progress:Destroy()
-
-    self.Robot:PivotTo(targetCFrame)
-    self.RobotIdleBase = targetCFrame
-    self.IsMoving = false
+    print("[FarmService] Multiplayer farm manager ready")
 end
-
-
-function FarmService:ExecuteCommand(command)
-    local action = command.Action
-
-    if action == "MOVE" then
-        local tile = self.FarmState:GetTile(
-            command.X,
-            command.Z
-        )
-
-        if not tile then
-            warn("[Robot] Invalid destination")
-            return false
-        end
-
-        self:MoveRobot(command.X, command.Z)
-
-        self.RobotX = command.X
-        self.RobotZ = command.Z
-
-        print("[Robot] Moved to", command.X, command.Z)
-
-    elseif action == "PLANT" then
-        local success = self:PlantCrop(
-            self.RobotX,
-            self.RobotZ,
-            command.Crop
-        )
-
-        print("[Robot] Plant:", command.Crop, success)
-        return success
-
-    elseif action == "HARVEST" then
-        local success = self:HarvestCrop(
-            self.RobotX,
-            self.RobotZ
-        )
-
-        print("[Robot] Harvest:", success)
-        return success
-
-    elseif action == "WAIT" then
-        local seconds = command.Seconds
-
-        if type(seconds) ~= "number"
-            or seconds < 0
-            or seconds > 60 then
-            return false
-        end
-
-        print("[Robot] Waiting", seconds, "seconds")
-        task.wait(seconds)
-
-    else
-        warn("[Robot] Unknown command:", action)
-        return false
-    end
-
-    return true
-end
-
-function FarmService:RunRobot()
-    self.RobotX = 0
-    self.RobotZ = 0
-    self:MoveRobot(0, 0)
-
-    local program = {
-        {Action = "MOVE", X = 2, Z = 3},
-        {Action = "PLANT", Crop = "Carrot"},
-        {Action = "WAIT", Seconds = 11},
-        {Action = "HARVEST"},
-
-        {Action = "MOVE", X = 1, Z = 1},
-        {Action = "PLANT", Crop = "Corn"},
-        {Action = "WAIT", Seconds = 21},
-        {Action = "HARVEST"},
-
-        {Action = "MOVE", X = 3, Z = 3},
-        {Action = "PLANT", Crop = "Pumpkin"},
-        {Action = "WAIT", Seconds = 41},
-        {Action = "HARVEST"},
-    }
-
-    print("[Robot] Starting program...")
-
-    for index, command in ipairs(program) do
-        print("[Robot] Instruction", index, command.Action)
-
-        local success = self:ExecuteCommand(command)
-
-        if not success then
-            warn("[Robot] Program stopped at instruction", index)
-            return
-        end
-
-        task.wait(0.5)
-    end
-
-    print("[Robot] Program completed!")
-end
-
-
-function FarmService:ParseProgram(source)
-    if type(source) ~= "string" or #source > 2000 then
-        return nil, "Program is too long."
-    end
-
-    local program = {}
-    local totalWait = 0
-
-    for line in (source .. "\n"):gmatch("(.-)\n") do
-        line = line:match("^%s*(.-)%s*$")
-
-        if line ~= "" then
-            local words = {}
-
-            for word in line:gmatch("%S+") do
-                table.insert(words, word)
-            end
-
-            local action = string.upper(words[1] or "")
-            local command
-
-            if action == "MOVE" and #words == 3 then
-                local x = tonumber(words[2])
-                local z = tonumber(words[3])
-
-                if not x or not z
-                    or not self.FarmState:GetTile(x, z) then
-                    return nil, "Invalid MOVE coordinates."
-                end
-
-                command = {Action = "MOVE", X = x, Z = z}
-
-            elseif action == "PLANT" and #words == 2 then
-                local cropName = words[2]
-                cropName = cropName:sub(1, 1):upper() .. cropName:sub(2):lower()
-
-                if not CropConfig[cropName] then
-                    return nil, "Invalid crop type."
-                end
-
-                command = {
-                    Action = "PLANT",
-                    Crop = cropName
-                }
-
-            elseif action == "WAIT" and #words == 2 then
-                local seconds = tonumber(words[2])
-
-                if not seconds or seconds < 0
-                    or seconds > 60 then
-                    return nil, "Invalid WAIT duration."
-                end
-
-                totalWait += seconds
-
-                if totalWait > 120 then
-                    return nil, "Maximum total wait is 120 seconds."
-                end
-
-                command = {
-                    Action = "WAIT",
-                    Seconds = seconds
-                }
-
-            elseif action == "HARVEST" and #words == 1 then
-                command = {Action = "HARVEST"}
-
-            else
-                return nil, "Invalid command on line: " .. line
-            end
-
-            table.insert(program, command)
-
-            if #program > 30 then
-                return nil, "Maximum 30 instructions."
-            end
-        end
-    end
-
-    if #program == 0 then
-        return nil, "Program is empty."
-    end
-
-    return program
-end
-
-function FarmService:IsTileEmpty(): boolean
-    local tile = self.FarmState:GetTile(
-        self.RobotX,
-        self.RobotZ
-    )
-
-    if not tile then
-        return false
-    end
-
-    return tile.State == TileState.Empty
-end
-
-function FarmService:IsCropReady(): boolean
-    local tile = self.FarmState:GetTile(
-        self.RobotX,
-        self.RobotZ
-    )
-
-    if not tile then
-        return false
-    end
-
-    return tile.State == TileState.Ready
-end
-
--- Expand the shared farm without resetting existing crops or the economy.
--- Used by the upcoming server-authorized expansion purchase handler.
-function FarmService:ExpandFarm(newWidth: number, newDepth: number): (boolean, string?)
-    if not self.FarmModel then
-        return false, "Farm model has not been created."
-    end
-
-    -- Expand visible tiles first, then the backing state. Both modules validate
-    -- dimensions; no existing tiles or crop models are destroyed.
-    local visualSuccess, visualError = FarmGrid.Expand(
-        self.FarmModel,
-        newWidth,
-        newDepth
-    )
-
-    if not visualSuccess then
-        return false, visualError
-    end
-
-    local stateSuccess, stateError = self.FarmState:Expand(
-        newWidth,
-        newDepth
-    )
-    if not stateSuccess then
-        warn("[FarmService] Farm state expansion failed:", stateError)
-        return false, stateError
-    end
-
-    print(string.format(
-        "[FarmService] Expanded farm to %dx%d",
-        self.FarmState.Width,
-        self.FarmState.Depth
-    ))
-    return true
-end
-
--- Purchase only the next configured upgrade. This is one shared balance/farm;
--- purchases affect every player in this server, pending player-owned farms.
-function FarmService:PurchaseNextExpansion(player)
-    if self.ExpansionPurchaseBusy then
-        return {Success = false, Message = "Another expansion is in progress."}
-    end
-    self.ExpansionPurchaseBusy = true
-
-    local ok, response = pcall(function()
-        local currentSize = self.FarmState.Width
-        if self.FarmState.Depth ~= currentSize then
-            return {Success = false, Message = "Farm must be square to upgrade."}
-        end
-        local index = getExpansionIndex(currentSize)
-        if not index then
-            return {Success = false, Message = "Current farm size is not an upgrade tier."}
-        end
-        local nextTier = EXPANSION_LEVELS[index + 1]
-        if not nextTier then
-            return {Success = false, Message = "Farm is already at maximum size."}
-        end
-        if self.CoinsValue.Value < nextTier.Price then
-            return {
-                Success = false,
-                Message = string.format("Need %d more coins.",
-                    nextTier.Price - self.CoinsValue.Value),
-            }
-        end
-
-        -- No charge until the live grid and its state have both expanded.
-        local expanded, reason = self:ExpandFarm(nextTier.Size, nextTier.Size)
-        if not expanded then
-            return {Success = false, Message = reason or "Farm expansion failed."}
-        end
-        self.CoinsValue.Value -= nextTier.Price
-        self.FarmSizeValue.Value = nextTier.Size
-        print(string.format("[Economy] %s purchased farm %dx%d for %d coins",
-            player.Name, nextTier.Size, nextTier.Size, nextTier.Price))
-        return {
-            Success = true,
-            Message = string.format("Farm expanded to %dx%d!", nextTier.Size, nextTier.Size),
-            Size = nextTier.Size,
-            Balance = self.CoinsValue.Value,
-        }
-    end)
-
-    self.ExpansionPurchaseBusy = false
-    if not ok then
-        warn("[FarmService] Expansion purchase error:", response)
-        return {Success = false, Message = "Expansion failed. Check server Output."}
-    end
-    return response
-end
-
 return FarmService

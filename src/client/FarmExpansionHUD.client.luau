@@ -6,8 +6,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
-local coins = ReplicatedStorage:WaitForChild("FarmCoins")
-local farmSize = ReplicatedStorage:WaitForChild("FarmSize")
+local farmData = Players.LocalPlayer:WaitForChild("FarmData")
+local coins = farmData:WaitForChild("FarmCoins")
+local farmSize = farmData:WaitForChild("FarmSize")
 local purchaseRemote = ReplicatedStorage:WaitForChild("PurchaseFarmExpansion")
 
 local TIERS = {

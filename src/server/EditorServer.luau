@@ -9,7 +9,7 @@ local EditorServer = {}
 
 local MAX_SOURCE=2000
 local store=DataStoreService:GetDataStore("GrowABot_Programs_v1")
-local active = nil -- current prototype shares a single robot/farm
+local active = {} -- [Player] = current program
 local lastStorageRequest = {}
 
 local function getOrMake(class, name)
@@ -44,7 +44,7 @@ function EditorServer.Bind(farmService)
     local storage=getOrMake("RemoteFunction","ProgramStorage")
 
     run.OnServerEvent:Connect(function(player,source)
-        if active then
+        if active[player] then
             status(run,player,"Robot is already running",true,true)
             return
         end
@@ -57,18 +57,23 @@ function EditorServer.Bind(farmService)
         local ast,parseError=Parser.Parse(tokens)
         if not ast then status(run,player,parseError or "Parser error",true,true);return end
         local job={Owner=player, Cancelled=false}
-        active=job
-        farmService.IsRunning=true
+        local farm=farmService:GetFarm(player)
+        if not farm then
+            status(run,player,"Farm still loading",true,true)
+            return
+        end
+        active[player]=job
+        farm.IsRunning=true
         task.spawn(function()
             -- Deliberately reset to origin to retain current prototype behavior.
             local ok,success,result=pcall(function()
-                farmService.RobotX=0
-                farmService.RobotZ=0
-                farmService:MoveRobot(0,0)
-                return Interpreter.Execute(ast,farmService,function(index,command,line,nodeType)
+                farm.RobotX=0
+                farm.RobotZ=0
+                farm:MoveRobot(0,0)
+                return Interpreter.Execute(ast,farm,function(index,command,line,nodeType)
                     -- A distinct progress message carries the source line, so the
                     -- client highlights source rather than guessing from commands.
-                    if active ~= job or job.Cancelled then return end
+                    if active[player] ~= job or job.Cancelled then return end
                     local description
                     if command then
                         description = commandLabel(index,command)
@@ -91,8 +96,8 @@ function EditorServer.Bind(farmService)
                     return job.Cancelled or player.Parent==nil
                 end)
             end)
-            farmService.IsRunning=false
-            if active==job then active=nil end
+            farm.IsRunning=false
+            if active[player]==job then active[player]=nil end
             if not ok then
                 warn("[EditorServer] Interpreter internal error:",success)
                 status(run,player,"Internal interpreter error",true,true)
@@ -108,8 +113,8 @@ function EditorServer.Bind(farmService)
 
     stop.OnServerEvent:Connect(function(player)
         -- Only the owner of the current run may stop it.
-        if active and active.Owner==player then
-            active.Cancelled=true
+        if active[player] then
+            active[player].Cancelled=true
         else
             status(run,player,"No owned program to stop",true,false)
         end
@@ -155,7 +160,7 @@ function EditorServer.Bind(farmService)
 
     game:GetService("Players").PlayerRemoving:Connect(function(player)
         lastStorageRequest[player.UserId]=nil
-        if active and active.Owner==player then active.Cancelled=true end
+        if active[player] then active[player].Cancelled=true end
     end)
 end
 return EditorServer

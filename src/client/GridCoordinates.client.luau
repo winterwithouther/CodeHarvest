@@ -12,6 +12,8 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 local FARM_FOLDER_NAME = "FarmGrid"
+local farmRoot = Workspace:WaitForChild("PlayerFarms")
+local ownerFolder = farmRoot:WaitForChild("Farm_" .. tostring(player.UserId))
 local ROBOT_NAME = "FarmRobot"
 local TILE_NAME_PATTERN = "^Tile_(-?%d+)_(-?%d+)$"
 local INITIAL_VISIBLE = false
@@ -93,7 +95,7 @@ local function readCoordinates(part)
 end
 
 local function isFarmTile(part)
-    local farm = Workspace:FindFirstChild(FARM_FOLDER_NAME)
+    local farm = ownerFolder:FindFirstChild(FARM_FOLDER_NAME)
     return farm ~= nil and part:IsA("BasePart") and part:IsDescendantOf(farm)
 end
 
@@ -193,7 +195,7 @@ local function unregisterPart(part)
 end
 
 local function scanFarm()
-    local farm = Workspace:FindFirstChild(FARM_FOLDER_NAME)
+    local farm = ownerFolder:FindFirstChild(FARM_FOLDER_NAME)
     if not farm then
         return
     end
@@ -227,7 +229,7 @@ button.MouseButton1Click:Connect(function()
     refreshVisibility()
 end)
 
-Workspace.DescendantAdded:Connect(function(descendant)
+ownerFolder.DescendantAdded:Connect(function(descendant)
     if descendant:IsA("BasePart") then
         registerPart(descendant)
     elseif descendant.Name == FARM_FOLDER_NAME then
@@ -235,7 +237,7 @@ Workspace.DescendantAdded:Connect(function(descendant)
     end
 end)
 
-Workspace.DescendantRemoving:Connect(function(descendant)
+ownerFolder.DescendantRemoving:Connect(function(descendant)
     if surfaces[descendant] then
         unregisterPart(descendant)
     end
@@ -255,7 +257,7 @@ RunService.Heartbeat:Connect(function(dt)
     end
     refreshAccumulator = 0
 
-    local robot = Workspace:FindFirstChild(ROBOT_NAME)
+    local robot = ownerFolder:FindFirstChild(ROBOT_NAME)
     if not robot then
         positionBadge.Text = "Robot: [--, --]"
         return

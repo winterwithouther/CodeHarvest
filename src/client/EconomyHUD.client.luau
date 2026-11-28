@@ -1,5 +1,5 @@
 -- Grow a Bot | Economy HUD (Phase 5.1)
--- Standalone client display. The server owns ReplicatedStorage.FarmCoins.
+-- Standalone client display. The server owns the local player FarmData.FarmCoins.
 -- Add to src/client alongside init.client.luau.
 
 local Players = game:GetService("Players")
@@ -7,7 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
-local farmCoins = ReplicatedStorage:WaitForChild("FarmCoins")
+local farmCoins = Players.LocalPlayer:WaitForChild("FarmData"):WaitForChild("FarmCoins")
 
 local screen = Instance.new("ScreenGui")
 screen.Name = "GrowABotEconomyHUD"
