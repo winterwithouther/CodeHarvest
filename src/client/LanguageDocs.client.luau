@@ -372,4 +372,7 @@ docsClose.MouseButton1Click:Connect(function()
     setDocsVisible(false)
 end)
 
-
+-- React dock: reuse the existing documentation visibility handler.
+docsButton:GetAttributeChangedSignal("DockToggleRequest"):Connect(function()
+    setDocsVisible(not docsOverlay.Visible)
+end)

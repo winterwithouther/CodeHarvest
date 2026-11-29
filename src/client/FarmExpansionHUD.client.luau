@@ -225,3 +225,8 @@ coins:GetPropertyChangedSignal("Value"):Connect(refresh)
 farmSize:GetPropertyChangedSignal("Value"):Connect(refresh)
 refresh()
 print("[GrowABot] Farm expansion shop ready")
+
+-- React dock: open and close through the same handler as the legacy button.
+openButton:GetAttributeChangedSignal("DockToggleRequest"):Connect(function()
+    setOpen(not panel.Visible)
+end)

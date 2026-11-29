@@ -8,6 +8,7 @@ local CropConfig = require(ReplicatedStorage.Shared.Config.CropConfig)
 local TileState = require(ReplicatedStorage.Shared.Config.TileState)
 local FarmInstance = require(script.Parent.Parent.FarmInstance)
 local EditorServer = require(script.Parent.Parent.EditorServer)
+local BotFleet = require(script.Parent.Parent.BotFleet)
 
 local FarmService = {}
 local STORE = DataStoreService:GetDataStore("GrowABot_PlayerFarms_v1")
@@ -45,6 +46,7 @@ function FarmService:Init()
     self.ProgramRemote=getOrMake("RemoteEvent","RunRobotProgram",ReplicatedStorage)
     self.PurchaseFarmExpansionRemote=getOrMake("RemoteFunction","PurchaseFarmExpansion",ReplicatedStorage)
     self.PurchaseRobotUpgradeRemote=getOrMake("RemoteFunction","PurchaseRobotUpgrade",ReplicatedStorage)
+    self.PurchaseBotRemote=getOrMake("RemoteFunction","PurchaseBot",ReplicatedStorage)
 end
 
 function FarmService:GetFarm(player)
@@ -95,6 +97,10 @@ function FarmService:Join(player)
     self.Farms[player]=farm
     farm.Alive=true
     farm:Start()
+    farm.BotCountValue=getOrMake("IntValue","BotCount",player.FarmData)
+    local count=math.clamp(math.floor(tonumber(data.BotCount) or 1),1,BotFleet.Maximum)
+    BotFleet.Initialize(farm,count)
+    farm.BotCountValue.Value=farm.BotCount
     local size=safeSize(data)
     if size>farm.FarmState.Width then
         local changed,reason=farm:ExpandFarm(size,size)
@@ -145,7 +151,8 @@ function FarmService:Snapshot(farm)
     end
     return {Version=1,Coins=farm.CoinsValue.Value,Size=farm.FarmState.Width,
         HarvestCount=farm.HarvestCount,Crops=crops,
-        MovementLevel=farm.MovementLevel,FarmingLevel=farm.FarmingLevel}
+        MovementLevel=farm.MovementLevel,FarmingLevel=farm.FarmingLevel,
+        BotCount=farm.BotCount or 1}
 end
 
 function FarmService:Save(player)
@@ -165,6 +172,7 @@ function FarmService:Leave(player)
     if not farm then return end
     self:Save(player)
     if farm.CharacterConnection then farm.CharacterConnection:Disconnect() end
+    BotFleet.Destroy(farm)
     farm:Destroy()
     self.Farms[player]=nil
 end
@@ -222,8 +230,34 @@ function FarmService:PurchaseNextRobotUpgrade(player, upgradeName)
     return ok and result or {Success=false,Message="Server purchase error."}
 end
 
+-- Server validates the next bot and its price; clients cannot choose a bot count or cost.
+function FarmService:PurchaseNextBot(player)
+    local farm=self.Farms[player]
+    if not farm then return {Success=false,Message="Your farm is loading."} end
+    if farm.BotPurchaseBusy then return {Success=false,Message="Purchase in progress."} end
+    farm.BotPurchaseBusy=true
+    local ok,result=pcall(function()
+        local nextId=(farm.BotCount or 1)+1
+        local price=BotFleet.Prices[nextId]
+        if not price then return {Success=false,Message="Maximum bots unlocked."} end
+        if farm.CoinsValue.Value<price then
+            return {Success=false,Message="Need "..(price-farm.CoinsValue.Value).." more coins."}
+        end
+        local added,reason=BotFleet.Add(farm,nextId)
+        if not added then return {Success=false,Message=reason} end
+        farm.CoinsValue.Value-=price
+        return {Success=true,Message="Bot "..nextId.." unlocked!",BotId=nextId}
+    end)
+    farm.BotPurchaseBusy=false
+    if not ok then warn("[FarmService] Bot purchase failed:",result) end
+    return ok and result or {Success=false,Message="Bot purchase failed."}
+end
+
 function FarmService:Start()
     EditorServer.Bind(self)
+    self.PurchaseBotRemote.OnServerInvoke=function(player)
+        return self:PurchaseNextBot(player)
+    end
     self.PurchaseFarmExpansionRemote.OnServerInvoke=function(player,action)
         if action~="purchase" then return {Success=false,Message="Invalid shop action."} end
         return self:PurchaseNextExpansion(player)

@@ -173,3 +173,11 @@ coins:GetPropertyChangedSignal("Value"):Connect(refresh)
 movement:GetPropertyChangedSignal("Value"):Connect(refresh)
 farming:GetPropertyChangedSignal("Value"):Connect(refresh)
 refresh()
+
+-- React dock: refresh shop data before showing it.
+openButton:GetAttributeChangedSignal("DockToggleRequest"):Connect(function()
+    panel.Visible = not panel.Visible
+    if panel.Visible then
+        refresh()
+    end
+end)

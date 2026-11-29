@@ -298,3 +298,12 @@ end)
 scanFarm()
 refreshVisibility()
 print("[GrowABot] Tile surface coordinate overlay ready")
+
+-- React dock: toggle the actual grid rendering, not only the button.
+button:GetAttributeChangedSignal("DockToggleRequest"):Connect(function()
+    visible = not visible
+    if visible then
+        scanFarm()
+    end
+    refreshVisibility()
+end)
