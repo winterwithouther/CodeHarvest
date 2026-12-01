@@ -119,4 +119,77 @@ function Actions.EditorIsOpen()
     return gui~=nil and gui.Enabled
 end
 
+
+-- UI-only window management. No bot state or running program is changed.
+local function editorWindows()
+    local result = {}
+    for _, child in ipairs(playerGui:GetChildren()) do
+        if child:IsA("ScreenGui") then
+            local id = tonumber(child.Name:match("^RobotEditor_Bot(%d+)$"))
+            if id then
+                local panel = child:FindFirstChildWhichIsA("Frame")
+                if panel then table.insert(result, {id=id, gui=child, panel=panel}) end
+            end
+        end
+    end
+    table.sort(result, function(x,y) return x.id < y.id end)
+    return result
+end
+
+function Actions.ArrangeEditors()
+    local visible = {}
+    for _, entry in ipairs(editorWindows()) do
+        if entry.gui.Enabled then table.insert(visible, entry) end
+    end
+    if #visible == 0 then return false, "Open a bot editor first" end
+    local camera = workspace.CurrentCamera
+    if not camera then return false, "Camera not ready" end
+    local viewport = camera.ViewportSize
+    local usableWidth = math.max(320, viewport.X - 32)
+    local usableHeight = math.max(280, viewport.Y - 115) -- reserve the dock
+    local gap = 12
+    local count = #visible
+    -- We scale the actual editor panel rather than altering its internal layout.
+    local panelWidth, panelHeight = 500, 535
+    local scale = math.min(1, (usableWidth - (count-1)*gap)/(count*panelWidth), usableHeight/panelHeight)
+    scale = math.max(0.45, scale)
+    local totalWidth = count*panelWidth*scale + (count-1)*gap
+    local left = math.max(8, (viewport.X-totalWidth)/2)
+    local top = math.max(10, (usableHeight-panelHeight*scale)/2)
+    for index, entry in ipairs(visible) do
+        local panel = entry.panel
+        local uiScale = panel:FindFirstChild("GrowABotWindowScale")
+        if not uiScale then
+            uiScale = Instance.new("UIScale")
+            uiScale.Name = "GrowABotWindowScale"
+            uiScale.Parent = panel
+        end
+        uiScale.Scale = scale
+        panel.AnchorPoint = Vector2.new(0, 0)
+        panel.Position = UDim2.fromOffset(math.floor(left+(index-1)*(panelWidth*scale+gap)), math.floor(top))
+    end
+    return true
+end
+
+function Actions.FocusBot(botId)
+    if type(botId) ~= "number" then return false, "Invalid bot" end
+    local ok, msg = Actions.OpenBot(botId)
+    if not ok then return false, msg end
+    -- Defer to let the editor launcher create the requested GUI first.
+    task.defer(function()
+        for _, entry in ipairs(editorWindows()) do
+            entry.gui.Enabled = entry.id == botId
+        end
+    end)
+    return true
+end
+
+function Actions.VisibleEditorCount()
+    local count = 0
+    for _, entry in ipairs(editorWindows()) do
+        if entry.gui.Enabled then count += 1 end
+    end
+    return count
+end
+
 return Actions

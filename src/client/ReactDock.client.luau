@@ -78,6 +78,7 @@ local function App()
     local feedback, setFeedback = React.useState(nil)
     local botCount, setBotCount = React.useState(1)
     local buying, setBuying = React.useState(false)
+    local compact, setCompact = React.useState(false)
     React.useEffect(function()
         local alive=true
         local connection
@@ -103,7 +104,7 @@ local function App()
         buttons["Button"..i] = E("TextButton", {
             Name = "Dock_" .. kind,
             LayoutOrder = i,
-            Size = UDim2.fromOffset(48, 48),
+            Size = UDim2.fromOffset(compact and 40 or 48, compact and 40 or 48),
             BackgroundColor3 = hover == kind and COLORS.accent or COLORS.cell,
             Text = "", -- icon-only
             AutoButtonColor = true,
@@ -126,7 +127,7 @@ local function App()
     for id=1,botCount do
         local botId=id
         botRows["Bot"..id]=E("TextButton",{
-            Name="Bot"..id, LayoutOrder=id,
+            Name="Bot"..id, LayoutOrder=id*2-1,
             Size=UDim2.new(1,-24,0,38), BackgroundColor3=COLORS.cell,
             BorderSizePixel=0, Text=string.format("BOT %02d   •   OPEN EDITOR",id),
             Font=Enum.Font.GothamBold,TextSize=12,TextColor3=COLORS.ink,
@@ -136,11 +137,33 @@ local function App()
                 setBotMenuOpen(false)
             end,
         },{Corner=rounded(8)})
+        botRows["Focus"..id]=E("TextButton",{
+            Name="FocusBot"..id, LayoutOrder=id*2,
+            Size=UDim2.new(1,-24,0,28), BackgroundColor3=COLORS.dark,
+            BorderSizePixel=0, Text=string.format("FOCUS BOT %02d",id),
+            Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=COLORS.muted,
+            [React.Event.Activated]=function()
+                local ok,msg=Actions.FocusBot(botId)
+                if not ok then setFeedback(msg) end
+                setBotMenuOpen(false)
+            end,
+        },{Corner=rounded(7)})
     end
+    botRows.Arrange=E("TextButton",{
+        Name="ArrangeWindows", LayoutOrder=30,
+        Size=UDim2.new(1,-24,0,34), BackgroundColor3=COLORS.cell,
+        BorderSizePixel=0, Text="ARRANGE OPEN EDITORS",
+        Font=Enum.Font.GothamBold, TextSize=11, TextColor3=COLORS.ink,
+        [React.Event.Activated]=function()
+            local ok,msg=Actions.ArrangeEditors()
+            if not ok then setFeedback(msg) end
+            setBotMenuOpen(false)
+        end,
+    },{Corner=rounded(8)})
     if botCount<3 then
         local price=botCount==1 and 500 or 1250
         botRows.Purchase=E("TextButton",{
-            Name="BuyBot",LayoutOrder=4, Size=UDim2.new(1,-24,0,38),
+            Name="BuyBot",LayoutOrder=29, Size=UDim2.new(1,-24,0,38),
             BackgroundColor3=COLORS.accent, BorderSizePixel=0,
             Text=buying and "PURCHASING..." or ("UNLOCK NEXT BOT  •  "..price.." COINS"),
             TextColor3=COLORS.ink,TextSize=11,Font=Enum.Font.GothamBold,
@@ -166,7 +189,7 @@ local function App()
             Name = "Dock",
             AnchorPoint = Vector2.new(0.5, 1),
             Position = UDim2.new(0.5, 0, 1, -14),
-            Size = UDim2.fromOffset(396, 66),
+            Size = UDim2.fromOffset(compact and 340 or 396, compact and 58 or 66),
             BackgroundColor3 = COLORS.dark,
             BorderSizePixel = 0,
         }, {
@@ -184,6 +207,14 @@ local function App()
             }),
             Buttons = E(React.Fragment, nil, buttons),
         }),
+        CompactToggle = E("TextButton", {
+            Name="CompactDock", AnchorPoint=Vector2.new(0,1),
+            Position=UDim2.new(0.5, (compact and 178 or 206),1,-25),
+            Size=UDim2.fromOffset(25,27), BackgroundColor3=COLORS.cell,
+            BorderSizePixel=0, Text=compact and "+" or "−",
+            Font=Enum.Font.GothamBold, TextSize=17, TextColor3=COLORS.muted,
+            [React.Event.Activated]=function() setCompact(function(v) return not v end) end,
+        },{Corner=rounded(7)}),
         Tooltip = hover and E("TextLabel", {
             Name = "Tooltip", Text = BUTTONS[({bots=1,editor=2,grid=3,docs=4,farm=5,upgrades=6,tutorial=7})[hover]].name,
             AnchorPoint = Vector2.new(0.5,1), Position = UDim2.new(0.5,0,1,-88),
@@ -201,7 +232,7 @@ local function App()
         BotMenu = botMenuOpen and E("Frame", {
             Name="BotManager",AnchorPoint=Vector2.new(0.5,1),
             Position=UDim2.new(0.5,0,1,-88),
-            Size=UDim2.fromOffset(280,72+botCount*43+(botCount<3 and 45 or 0)),
+            Size=UDim2.fromOffset(298,103+botCount*73+(botCount<3 and 43 or 0)),
             BackgroundColor3=COLORS.dark,BorderSizePixel=0,
         },{
             Corner=rounded(12),
