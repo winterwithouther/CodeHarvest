@@ -2,6 +2,7 @@
 -- Only the dock / bot selector are rendered with React for now.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 
 local packages = ReplicatedStorage:WaitForChild("Packages")
 local React = require(packages:WaitForChild("React"))
@@ -12,11 +13,12 @@ Actions.Start()
 local E = React.createElement
 local COLORS = {
     dark = Color3.fromRGB(18, 27, 39),
-    cell = Color3.fromRGB(37, 50, 67),
+    cell = Color3.fromRGB(32, 46, 62),
+    hover = Color3.fromRGB(50, 70, 84),
     accent = Color3.fromRGB(61, 168, 119),
     ink = Color3.fromRGB(236, 245, 252),
     muted = Color3.fromRGB(160, 183, 199),
-    stroke = Color3.fromRGB(87, 112, 133),
+    stroke = Color3.fromRGB(77, 103, 120),
 }
 
 local function rounded(radius)
@@ -72,6 +74,14 @@ local BUTTONS = {
     { id="tutorial", name="Tutorial" },
 }
 
+-- Reusable small UI treatments; the dock still owns all button behavior.
+local function buttonChrome(radius)
+    return {
+        Corner = rounded(radius),
+        Stroke = E("UIStroke", {Color = COLORS.stroke, Transparency = 0.68, Thickness = 1}),
+    }
+end
+
 local function App()
     local botMenuOpen, setBotMenuOpen = React.useState(false)
     local hover, setHover = React.useState(nil)
@@ -79,6 +89,21 @@ local function App()
     local botCount, setBotCount = React.useState(1)
     local buying, setBuying = React.useState(false)
     local compact, setCompact = React.useState(false)
+    local menuRef = React.useRef(nil)
+    local menuScaleRef = React.useRef(nil)
+
+    React.useEffect(function()
+        local frame = menuRef.current
+        local scale = menuScaleRef.current
+        if not frame or not scale then return end
+        frame.GroupTransparency = 1
+        scale.Scale = 0.94
+        local fade = TweenService:Create(frame, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {GroupTransparency=0})
+        local pop = TweenService:Create(scale, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale=1})
+        fade:Play()
+        pop:Play()
+        return function() fade:Cancel(); pop:Cancel() end
+    end, {botMenuOpen})
     React.useEffect(function()
         local alive=true
         local connection
@@ -105,7 +130,7 @@ local function App()
             Name = "Dock_" .. kind,
             LayoutOrder = i,
             Size = UDim2.fromOffset(compact and 40 or 48, compact and 40 or 48),
-            BackgroundColor3 = hover == kind and COLORS.accent or COLORS.cell,
+            BackgroundColor3 = hover == kind and COLORS.hover or (kind == "bots" and botMenuOpen and COLORS.hover or COLORS.cell),
             Text = "", -- icon-only
             AutoButtonColor = true,
             BorderSizePixel = 0,
@@ -120,7 +145,12 @@ local function App()
             end,
             [React.Event.MouseEnter] = function() setHover(kind) end,
             [React.Event.MouseLeave] = function() setHover(function(old) if old == kind then return nil end return old end) end,
-        }, { Rounded = rounded(10), Icon = symbol(kind) })
+        }, {
+            Rounded = rounded(10),
+            Stroke = E("UIStroke", {Color = kind == "bots" and botMenuOpen and COLORS.accent or COLORS.stroke,
+                Transparency = hover == kind and 0.3 or 0.7, Thickness = 1}),
+            Icon = symbol(kind),
+        })
     end
 
     local botRows={}
@@ -129,14 +159,14 @@ local function App()
         botRows["Bot"..id]=E("TextButton",{
             Name="Bot"..id, LayoutOrder=id*2-1,
             Size=UDim2.new(1,-24,0,38), BackgroundColor3=COLORS.cell,
-            BorderSizePixel=0, Text=string.format("BOT %02d   •   OPEN EDITOR",id),
+            BorderSizePixel=0, Text=string.format("BOT %02d    OPEN EDITOR",id),
             Font=Enum.Font.GothamBold,TextSize=12,TextColor3=COLORS.ink,
             [React.Event.Activated]=function()
                 local ok,msg=Actions.OpenBot(botId)
                 if not ok then setFeedback(msg) end
                 setBotMenuOpen(false)
             end,
-        },{Corner=rounded(8)})
+        },buttonChrome(8))
         botRows["Focus"..id]=E("TextButton",{
             Name="FocusBot"..id, LayoutOrder=id*2,
             Size=UDim2.new(1,-24,0,28), BackgroundColor3=COLORS.dark,
@@ -147,7 +177,7 @@ local function App()
                 if not ok then setFeedback(msg) end
                 setBotMenuOpen(false)
             end,
-        },{Corner=rounded(7)})
+        },buttonChrome(7))
     end
     botRows.Arrange=E("TextButton",{
         Name="ArrangeWindows", LayoutOrder=30,
@@ -159,7 +189,7 @@ local function App()
             if not ok then setFeedback(msg) end
             setBotMenuOpen(false)
         end,
-    },{Corner=rounded(8)})
+    },buttonChrome(8))
     if botCount<3 then
         local price=botCount==1 and 500 or 1250
         botRows.Purchase=E("TextButton",{
@@ -182,7 +212,7 @@ local function App()
                     setBuying(false)
                 end)
             end,
-        },{Corner=rounded(8)})
+        },buttonChrome(8))
     end
     return E(React.Fragment, nil, {
         Dock = E("Frame", {
@@ -193,8 +223,12 @@ local function App()
             BackgroundColor3 = COLORS.dark,
             BorderSizePixel = 0,
         }, {
-            Corner = rounded(15),
-            Stroke = E("UIStroke", { Color = COLORS.stroke, Transparency = 0.35, Thickness = 1 }),
+            Corner = rounded(16),
+            Stroke = E("UIStroke", { Color = COLORS.stroke, Transparency = 0.32, Thickness = 1 }),
+            Gradient = E("UIGradient", {Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(24, 36, 49)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 25, 37)),
+            }), Rotation = 90}),
             Padding = E("UIPadding", {
                 PaddingLeft = UDim.new(0, 11), PaddingRight = UDim.new(0, 11),
                 PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9),
@@ -214,7 +248,7 @@ local function App()
             BorderSizePixel=0, Text=compact and "+" or "−",
             Font=Enum.Font.GothamBold, TextSize=17, TextColor3=COLORS.muted,
             [React.Event.Activated]=function() setCompact(function(v) return not v end) end,
-        },{Corner=rounded(7)}),
+        },buttonChrome(7)),
         Tooltip = hover and E("TextLabel", {
             Name = "Tooltip", Text = BUTTONS[({bots=1,editor=2,grid=3,docs=4,farm=5,upgrades=6,tutorial=7})[hover]].name,
             AnchorPoint = Vector2.new(0.5,1), Position = UDim2.new(0.5,0,1,-88),
@@ -229,13 +263,15 @@ local function App()
             TextColor3 = Color3.fromRGB(255, 185, 160), TextSize = 12, Font = Enum.Font.Gotham,
             BorderSizePixel = 0,
         }, { Corner = rounded(8) }) or nil,
-        BotMenu = botMenuOpen and E("Frame", {
+        BotMenu = botMenuOpen and E("CanvasGroup", {
             Name="BotManager",AnchorPoint=Vector2.new(0.5,1),
+            ref=menuRef,
             Position=UDim2.new(0.5,0,1,-88),
             Size=UDim2.fromOffset(298,103+botCount*73+(botCount<3 and 43 or 0)),
             BackgroundColor3=COLORS.dark,BorderSizePixel=0,
         },{
-            Corner=rounded(12),
+            Corner=rounded(14),
+            Scale=E("UIScale",{ref=menuScaleRef}),
             Stroke=E("UIStroke",{Color=COLORS.stroke,Transparency=0.35}),
             Title=E("TextLabel",{
                 Position=UDim2.fromOffset(12,7),Size=UDim2.new(1,-24,0,27),

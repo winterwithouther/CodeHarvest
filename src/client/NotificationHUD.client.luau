@@ -3,6 +3,7 @@
 -- Does not award coins, modify upgrades, or run gameplay actions.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -29,32 +30,71 @@ local function Corner(radius)
     return E("UICorner", { CornerRadius = UDim.new(0, radius) })
 end
 
-local function Toast(item)
+-- Toast is a real React component so its entrance/exit animations can use hooks.
+-- CanvasGroup fades its text, borders and background together.
+local FADE_IN = TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local FADE_OUT = TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+local EXIT_SECONDS = 0.34
+
+local function Toast(props)
+    local item = props.item
     local color = COLORS[item.kind] or COLORS.info
-    return E("Frame", {
+    local groupRef = React.useRef(nil)
+    local scaleRef = React.useRef(nil)
+
+    React.useEffect(function()
+        local group = groupRef.current
+        local scale = scaleRef.current
+        if not group or not scale then return end
+        if not item.exiting then
+            group.GroupTransparency = 1
+            scale.Scale = 0.96
+        end
+
+        local transparencyTween
+        local scaleTween
+        if item.exiting then
+            transparencyTween = TweenService:Create(group, FADE_OUT, {GroupTransparency = 1})
+            scaleTween = TweenService:Create(scale, FADE_OUT, {Scale = 0.97})
+        else
+            transparencyTween = TweenService:Create(group, FADE_IN, {GroupTransparency = 0})
+            scaleTween = TweenService:Create(scale, FADE_IN, {Scale = 1})
+        end
+        transparencyTween:Play()
+        scaleTween:Play()
+        return function()
+            transparencyTween:Cancel()
+            scaleTween:Cancel()
+        end
+    end, {item.exiting})
+
+    return E("CanvasGroup", {
         Name = "Toast_" .. tostring(item.id),
-        LayoutOrder = -item.id, -- newest on top
-        Size = UDim2.new(1, 0, 0, 66),
+        LayoutOrder = -item.id,
+        Size = UDim2.new(1, 0, 0, 68),
         BackgroundColor3 = COLORS.background,
+        BackgroundTransparency = 0.04,
         BorderSizePixel = 0,
+        ref = groupRef,
     }, {
+        Scale = E("UIScale", {ref = scaleRef}),
         Corner = Corner(11),
-        Stroke = E("UIStroke", { Color = COLORS.border, Transparency = 0.25, Thickness = 1 }),
+        Stroke = E("UIStroke", { Color = COLORS.border, Transparency = 0.48, Thickness = 1 }),
         Accent = E("Frame", {
-            Name = "Accent", Position = UDim2.fromOffset(0, 10),
-            Size = UDim2.fromOffset(4, 46), BorderSizePixel = 0,
+            Name = "Accent", Position = UDim2.fromOffset(0, 12),
+            Size = UDim2.fromOffset(3, 44), BorderSizePixel = 0,
             BackgroundColor3 = color,
         }, { Corner = Corner(2) }),
         Heading = E("TextLabel", {
-            Name = "Heading", Position = UDim2.fromOffset(16, 10),
-            Size = UDim2.new(1, -30, 0, 20), BackgroundTransparency = 1,
+            Name = "Heading", Position = UDim2.fromOffset(16, 9),
+            Size = UDim2.new(1, -32, 0, 22), BackgroundTransparency = 1,
             Text = item.title, TextColor3 = color, Font = Enum.Font.GothamBold,
-            TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+            TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd,
         }),
         Detail = E("TextLabel", {
-            Name = "Detail", Position = UDim2.fromOffset(16, 32),
-            Size = UDim2.new(1, -30, 0, 22), BackgroundTransparency = 1,
+            Name = "Detail", Position = UDim2.fromOffset(16, 31),
+            Size = UDim2.new(1, -32, 0, 25), BackgroundTransparency = 1,
             Text = item.message, TextColor3 = COLORS.text, Font = Enum.Font.Gotham,
             TextSize = 12, TextWrapped = true,
             TextXAlignment = Enum.TextXAlignment.Left,
@@ -90,12 +130,30 @@ local function NotificationApp()
             end)
             task.delay(seconds or DEFAULT_DURATION, function()
                 if not alive then return end
+                -- Mark the toast as exiting; React animates it before removal.
                 setNotifications(function(previous)
                     local updated = {}
                     for _, item in ipairs(previous) do
-                        if item.id ~= id then table.insert(updated, item) end
+                        if item.id == id then
+                            table.insert(updated, {
+                                id = item.id, kind = item.kind, title = item.title,
+                                message = item.message, exiting = true,
+                            })
+                        else
+                            table.insert(updated, item)
+                        end
                     end
                     return updated
+                end)
+                task.delay(EXIT_SECONDS, function()
+                    if not alive then return end
+                    setNotifications(function(previous)
+                        local updated = {}
+                        for _, item in ipairs(previous) do
+                            if item.id ~= id then table.insert(updated, item) end
+                        end
+                        return updated
+                    end)
                 end)
             end)
         end
@@ -189,7 +247,7 @@ local function NotificationApp()
         }),
     }
     for _, item in ipairs(notifications) do
-        toastElements["Toast" .. tostring(item.id)] = Toast(item)
+        toastElements["Toast" .. tostring(item.id)] = E(Toast, {item = item})
     end
     return E("Frame", {
         Name = "ToastStack", AnchorPoint = Vector2.new(1, 0),
