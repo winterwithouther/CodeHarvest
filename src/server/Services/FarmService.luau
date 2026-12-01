@@ -47,6 +47,7 @@ function FarmService:Init()
     self.PurchaseFarmExpansionRemote=getOrMake("RemoteFunction","PurchaseFarmExpansion",ReplicatedStorage)
     self.PurchaseRobotUpgradeRemote=getOrMake("RemoteFunction","PurchaseRobotUpgrade",ReplicatedStorage)
     self.PurchaseBotRemote=getOrMake("RemoteFunction","PurchaseBot",ReplicatedStorage)
+    self.CompleteTutorialRemote=getOrMake("RemoteEvent","CompleteGrowABotTutorial",ReplicatedStorage)
 end
 
 function FarmService:GetFarm(player)
@@ -101,6 +102,11 @@ function FarmService:Join(player)
     local count=math.clamp(math.floor(tonumber(data.BotCount) or 1),1,BotFleet.Maximum)
     BotFleet.Initialize(farm,count)
     farm.BotCountValue.Value=farm.BotCount
+    -- Tutorial state loads alongside the player's other persistent farm data.
+    farm.TutorialCompletedValue=getOrMake("BoolValue","TutorialCompleted",player.FarmData)
+    farm.TutorialCompletedValue.Value=(data.TutorialCompleted == true)
+    -- Signals clients only after we have loaded the real saved state.
+    player.FarmData:SetAttribute("TutorialDataReady", true)
     local size=safeSize(data)
     if size>farm.FarmState.Width then
         local changed,reason=farm:ExpandFarm(size,size)
@@ -152,7 +158,8 @@ function FarmService:Snapshot(farm)
     return {Version=1,Coins=farm.CoinsValue.Value,Size=farm.FarmState.Width,
         HarvestCount=farm.HarvestCount,Crops=crops,
         MovementLevel=farm.MovementLevel,FarmingLevel=farm.FarmingLevel,
-        BotCount=farm.BotCount or 1}
+        BotCount=farm.BotCount or 1,
+        TutorialCompleted=(farm.TutorialCompletedValue and farm.TutorialCompletedValue.Value) == true}
 end
 
 function FarmService:Save(player)
@@ -255,6 +262,18 @@ end
 
 function FarmService:Start()
     EditorServer.Bind(self)
+    -- Completion is accepted only for the player's own loaded farm, after at
+    -- least one successful harvest. Never let clients set their own BoolValue.
+    self.CompleteTutorialRemote.OnServerEvent:Connect(function(player)
+        local farm=self.Farms[player]
+        if not farm or not farm.TutorialCompletedValue then return end
+        if farm.TutorialCompletedValue.Value then return end
+        if (farm.HarvestCount or 0) < 1 then return end
+        farm.TutorialCompletedValue.Value=true
+        -- Save immediately as well as on leaving. Skip writes on failed loads
+        -- using the existing FarmService:Save guard.
+        task.spawn(function() self:Save(player) end)
+    end)
     self.PurchaseBotRemote.OnServerInvoke=function(player)
         return self:PurchaseNextBot(player)
     end

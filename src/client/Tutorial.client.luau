@@ -1,11 +1,12 @@
 -- Grow a Bot: Phase 6, first-run interactive tutorial.
 -- Standalone client script; does not replace or modify the program editor.
--- Progress is local to the session (not saved across rejoining).
+-- Completion is saved server-side; replay from the dock is always possible.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 local runRemote = ReplicatedStorage:WaitForChild("RunRobotProgram")
+local completeRemote = ReplicatedStorage:WaitForChild("CompleteGrowABotTutorial")
 
 local COLORS = {
     bg = Color3.fromRGB(23, 30, 44),
@@ -31,6 +32,7 @@ local gui = create("ScreenGui", {
     ResetOnSpawn = false,
     DisplayOrder = 20,
     IgnoreGuiInset = false,
+    Enabled = false,
 }, playerGui)
 
 local reopen = create("TextButton", {
@@ -119,8 +121,11 @@ local function getHarvestCount()
     return (count and count:IsA("IntValue")) and count.Value or 0
 end
 local function editorBox()
-    local editorGui = playerGui:FindFirstChild("RobotEditor")
+    -- Multi-bot editor windows have per-bot names. Teach Bot 01 by default.
+    local editorGui = playerGui:FindFirstChild("RobotEditor_Bot1")
+        or playerGui:FindFirstChild("RobotEditor")
     if not editorGui then return nil end
+    editorGui.Enabled = true
     local input = editorGui:FindFirstChild("CodeInput", true)
     if input and input:IsA("TextBox") then return input end
     return nil
@@ -189,7 +194,7 @@ local function render()
 end
 local function hide()
     card.Visible = false
-    reopen.Visible = true
+    reopen.Visible = false -- reopen from the bottom React toolbar
 end
 local function show()
     card.Visible = true
@@ -199,6 +204,9 @@ local function markFinished()
     finished = true
     feedback.Text = ""
     render()
+    -- The server independently checks whether the player harvested a crop.
+    -- Replaying later never clears this saved completion flag.
+    completeRemote:FireServer()
 end
 local function setStage(nextStage)
     if finished or nextStage <= stage then return end
@@ -287,11 +295,46 @@ end)
 
 render()
 
--- React dock: show or hide the tutorial using its existing helpers.
+
+-- React Dock compatibility: its tutorial icon increments this attribute on
+-- TutorialHelp instead of clicking the (hidden) legacy launcher.
 reopen:GetAttributeChangedSignal("DockToggleRequest"):Connect(function()
     if card.Visible then
         hide()
     else
+        if finished then
+            finished = false
+            stage = 1
+            hasLoadedExample = false
+            runningObserved = false
+            render()
+        end
         show()
+    end
+end)
+
+-- Read the player's true saved completion state before showing any tutorial,
+-- so returning players do not see a brief welcome flash.
+task.spawn(function()
+    local data = player:WaitForChild("FarmData", 30)
+    if not data then
+        warn("[Tutorial] FarmData did not load; tutorial hidden for now")
+        return
+    end
+    local completion = data:WaitForChild("TutorialCompleted", 30)
+    if not completion or not completion:IsA("BoolValue") then
+        warn("[Tutorial] TutorialCompleted missing; tutorial hidden for now")
+        return
+    end
+    if not data:GetAttribute("TutorialDataReady") then
+        data:GetAttributeChangedSignal("TutorialDataReady"):Wait()
+    end
+    gui.Enabled = true
+    if completion.Value then
+        card.Visible = false
+        reopen.Visible = false -- dock icon remains available
+    else
+        card.Visible = true
+        reopen.Visible = false
     end
 end)
