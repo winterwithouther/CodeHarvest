@@ -1,190 +1,167 @@
-# CodeHarvest: RoboFarm Tycoon
+# CodeHarvest
 
-**A 3D multiplayer farming automation game on Roblox where players program robots to manage, automate, and expand their farms.**
+**CodeHarvest** is a multiplayer farming-automation game built in Roblox. Players write programs in a small Python-like language to control drones that move across grid-based farms, plant crops, and harvest them for coins. Those coins can be reinvested in larger farms, faster robots, and additional programmable bots.
 
-## Overview
+The goal is to make programming part of the gameplay: players improve their farm by writing better automation rather than repeatedly performing every task by hand.
 
-CodeHarvest is a 3D multiplayer farming automation game that combines programming, resource management, and tycoon-style progression.
+## Core gameplay
 
-Players own individual farms within a shared multiplayer world. Rather than performing every farming task manually, players develop programs that control autonomous robots responsible for planting, watering, harvesting, and maintaining crops.
+1. **Write code** in the in-game editor using robot commands, loops, variables, and conditionals.
+2. **Run a bot** to plant crops and harvest mature crops on the player's farm.
+3. **Earn coins** from successful harvests.
+4. **Upgrade** farm size, robot speed, and the number of bots.
+5. **Improve the programs** to automate more work efficiently.
 
-The game features a hybrid programming system that allows players to create automation programs using either visual programming blocks or a custom Python-like scripting language.
+Example program for a starting 5 × 5 farm:
 
-As players progress, they can purchase upgrades, unlock new farming technologies, complete automation contracts, and optimize their farming operations.
+```python
+for x in range(5):
+    for z in range(5):
+        robot.move_to(x, z)
+        if robot.is_empty():
+            robot.plant("Carrot")
+```
 
-## Technology Stack
+This code uses CodeHarvest's **custom Python-like interpreter implemented in Luau**; it is not general-purpose Python and does not execute arbitrary Python code.
 
-| Component | Technology |
-|---|---|
-| Game Engine | Roblox Studio |
-| Programming Language | Luau |
-| Development Environment | VS Code + WSL2 Ubuntu |
-| Project Synchronization | Rojo |
-| Toolchain Management | Rokit |
-| Version Control | Git + GitHub |
-| Continuous Integration | GitHub Actions |
-| Data Persistence | Roblox DataStoreService |
-| Analytics | Roblox AnalyticsService |
+## Current project status
 
-## Core Features and Requirements
+**Status: playable prototype / pre-release testing.** The main gameplay systems have been implemented and several tested interactively in Roblox Studio. This is not a claim that all release checks or persistence tests have passed.
 
-The following features define the intended functionality of CodeHarvest.
+### Implemented and demonstrated
 
-### 1. 3D Farming System
-- Players receive individual farming plots within a shared 3D world.
-- Farms consist of grid-based tiles used for planting and harvesting crops.
-- Crops progress through multiple growth stages using a tick-based simulation.
-- Players can plant, water, grow, and harvest different crop types.
+- **Programmable farming:** movement, planting, crop growth, harvesting, and crop readiness checks.
+- **Custom language and code editor:** loops, conditions, variables, syntax highlighting, line numbers, run/stop controls, execution feedback, and program slots.
+- **Multiplayer farm ownership:** players receive separate farms, robots, and currency balances.
+- **Economy:** harvesting awards coins; farm expansion and robot-upgrade shops consume coins.
+- **Farm expansion:** progression from 5 × 5 to 7 × 7, 10 × 10, and 15 × 15 grids, preserving existing crops during expansion.
+- **Multiple bots:** players can unlock additional drones and use bot-specific editors; purchasing and spawning a second bot was tested.
+- **React Luau user interface:** icon-based bottom dock, bot manager, minimization, Focus Bot, Arrange Windows, documentation, and tutorial.
+- **Visual feedback:** notifications, UI transitions, drone/crop effects, and a procedural studded world generator have been added.
 
-### 2. Programmable Farming Robots
-- Players can deploy robots to automate farming operations.
-- Robots execute instructions to move, plant, water, and harvest.
-- Robots navigate using grid-based movement.
-- Players can start, stop, and modify automation programs.
+### Known issues, limitations, and verification still needed
 
-### 3. Hybrid Programming System
-- Players can create programs through visual programming blocks.
-- Players can also write programs using a custom Python-like scripting language.
-- The scripting language supports basic commands, loops, and conditional statements.
-- Both programming interfaces use a shared interpreter.
-- Invalid instructions produce understandable error messages.
+- **Persistence has not been fully verified end to end.** Rejoining should restore saved coins, crops/growth, farm size, robot upgrades, unlocked bots, tutorial completion, and saved programs, but each field still needs a documented round-trip test in a published test experience.
+- **Multi-bot concurrency needs final regression testing:** simultaneous programs, independent Stop behavior, and bot-specific save/load should be checked together, including with multiple players.
+- **Programs have execution budgets.** Large or indefinite automation loops may stop rather than run forever. This protects the server but limits long-running automation.
+- **The programming language is intentionally restricted:** only the supported grammar and robot API are available; arbitrary Python packages and Roblox APIs cannot be called from player programs.
+- **Desktop-first UI:** smaller displays and touch/controller layouts may require further adjustment.
+- **Visual additions and world layout need performance and collision checks** with expanded farms and multiple players.
+- **DataStore access may fail in Studio** unless API access is enabled for a published test experience. Avoid testing against production player data.
 
-### 4. Multiplayer Farming
-- Each player owns an independent farm within a shared multiplayer server.
-- Players can visit and observe other players' farms.
-- Players cannot modify another player's farm or robots without authorization.
-- Farming operations and robot execution are validated by the server.
+See the `release/` directory, if present, for the release test plan and diagnostics.
 
-### 5. Farming Economy
-- Players earn currency by harvesting and selling crops.
-- Different crops have different growth times and selling prices.
-- Players can purchase additional seeds, robots, and farm upgrades.
-- Players can complete automation contracts for additional rewards.
-- Efficient automation strategies can earn bonuses.
+## Requirements and development tools
 
-### 6. Player Progression and Persistence
-- Players can unlock additional farming capabilities.
-- Farm upgrades increase automation and production potential.
-- Player currency, inventory, farm progression, robots, and saved programs persist between sessions.
-- Returning players can continue developing their farms.
+- [Roblox Studio](https://create.roblox.com/docs/studio) on Windows for running and testing the game.
+- [Rojo](https://rojo.space/) to synchronize local Luau files with Roblox Studio.
+- [Rokit](https://github.com/rojo-rbx/rokit) for pinned development-tool versions (`rokit.toml`).
+- [Wally](https://wally.run/) for Luau dependencies (`wally.toml`).
+- [React Luau and ReactRoblox](https://github.com/jsdotlua/react-lua) for the client UI.
+- A terminal and code editor (for example, VS Code; Ubuntu on WSL is supported for local development).
 
-### 7. Automation Execution
-- A centralized scheduler coordinates robot execution.
-- Robot programs execute within defined instruction limits.
-- Farming operations update through a tick-based simulation.
-- Invalid or excessive programs cannot disrupt the multiplayer server.
+> Roblox Studio itself runs on Windows. The development commands below can run in a WSL Ubuntu terminal if the tools have been installed there.
 
-## Development Phases
+## Build and run locally
 
-Development will follow an incremental approach, with each phase building upon the previous implementation.
+CodeHarvest is a **Roblox experience**, not a standalone executable. The local workflow installs dependencies, serves the source through Rojo, then starts the experience in Roblox Studio.
 
-### Phase 1 — Project Foundation
-- Configure the development environment and project structure.
-- Establish the modular client-server codebase.
-- Implement service initialization and shared configuration modules.
-- Create the initial 3D farming environment.
+1. Clone the repository and enter its root:
 
-### Phase 2 — Core Farming Gameplay
-- Implement the grid-based farming system.
-- Develop crop planting, watering, growth, and harvesting.
-- Implement the simulation tick system.
-- Create basic inventory and farming interactions.
+   ```bash
+   git clone <YOUR-GITHUB-REPOSITORY-URL>
+   cd CodeHarvest
+   ```
 
-### Phase 3 — Robot Automation
-- Create the first programmable farming robot.
-- Implement grid-based robot navigation.
-- Develop the centralized robot scheduler.
-- Implement basic farming commands and robot controls.
+2. Install the development tools listed in `rokit.toml` (Rokit must already be installed):
 
-### Phase 4 — Programming System
-- Implement the custom Python-like language.
-- Develop the tokenizer, parser, and interpreter.
-- Create the text-based programming editor.
-- Build the visual programming interface.
-- Connect both programming methods to the shared execution system.
+   ```bash
+   rokit install
+   ```
 
-### Phase 5 — Multiplayer and Persistence
-- Implement individual farm ownership.
-- Support visiting and observing other players' farms.
-- Implement server-side permissions and validation.
-- Integrate DataStoreService for persistent progression.
+3. Install dependencies using Wally:
 
-### Phase 6 — Economy and Progression
-- Implement crop selling and in-game currency.
-- Create robot and farm upgrades.
-- Develop automation contracts and rewards.
-- Introduce progression-based unlocks.
+   ```bash
+   wally install
+   ```
 
-### Phase 7 — Final Integration and Release
-- Integrate the remaining gameplay systems.
-- Resolve bugs identified through development and player feedback.
-- Optimize robot execution and farm simulation performance.
-- Prepare and publish the playable Roblox experience.
+   This creates `Packages/`, including React and ReactRoblox. The Rojo project should map this directory to `ReplicatedStorage.Packages`.
 
-## Stretch Features and Future Goals
+4. Start Rojo from the repository root:
 
-The following features are optional enhancements beyond the initial project requirements.
+   ```bash
+   rojo serve
+   ```
 
-### Advanced Automation
-- Multiple specialized robots with different capabilities.
-- Cooperative robot scheduling and task delegation.
-- Robot-to-robot communication.
-- Advanced programming features, including custom functions and reusable scripts.
-- Automated pathfinding and obstacle avoidance.
+5. Open the game's place in **Roblox Studio**, connect using the **Rojo Studio plugin**, and synchronize the project. Press **Play (F5)** to test.
 
-### Expanded Farming Systems
-- Weather systems that influence crop growth.
-- Seasonal farming cycles.
-- Soil fertility, irrigation, and fertilizer mechanics.
-- Greenhouses and automated production facilities.
-- Expanded farm sizes and additional crop varieties.
+6. For multiplayer testing, use Studio's **Server & Clients** test mode with at least two clients. Verify that each client receives its own farm and can control its own bots.
 
-### Advanced Economy
-- Dynamic crop prices influenced by supply and demand.
-- Player-to-player trading and marketplaces.
-- Automated transportation and delivery systems.
-- Production chains that convert raw crops into valuable products.
-- Competitive farming contracts.
+If `rojo`, `wally`, or `rokit` is not on the PATH, check that it was installed successfully and restart your terminal. If the UI does not load, confirm `Packages/` exists and that `default.project.json` maps it under `ReplicatedStorage`.
 
-### Multiplayer and Social Features
-- Collaborative farms with shared permissions.
-- Farm visits with interactive demonstrations.
-- Automation efficiency leaderboards.
-- Community programming challenges.
-- Sharing and importing automation programs.
+### Publishing and persistent data
 
-### Programming and Education
-- Interactive programming tutorials.
-- Automation puzzles with increasingly difficult objectives.
-- Code debugging tools and execution visualization.
-- Step-by-step program execution.
-- Programming challenges that reward efficient algorithms.
+Publish a **separate test experience** before testing saved progress. For that test experience, enable Studio API access in Roblox Studio's security settings where applicable. Join, earn coins and save crops/upgrades/programs, leave, then rejoin with the same account and compare the restored values. Disable or restrict test-only access as appropriate. Do not assume persistence works based only on one Play session.
 
-### Long-Term Goals
-- Procedurally generated farming environments.
-- Player-created automation challenges.
-- Advanced factory-style automation.
-- A community library of reusable robot programs.
-- Cross-server competitions and seasonal events.
-
-## Project Structure
+## Project organization
 
 ```text
 CodeHarvest/
+├── default.project.json       # Rojo DataModel mapping
+├── rokit.toml                 # Development tool versions
+├── wally.toml                 # Luau dependencies
 ├── src/
-│   ├── client/
-│   ├── server/
-│   └── shared/
-├── tests/
-├── default.project.json
-├── rokit.toml
-└── README.md
+│   ├── client/               # React dock, editor, shops, tutorial, effects
+│   ├── server/               # Farm, bots, programs, persistence, world generation
+│   └── shared/               # Configuration, tokenizer, parser, utilities
+├── release/                  # Optional audit scripts and release test notes
+└── tools/                    # Optional development/install scripts
 ```
 
-## License
+The exact optional files and folders may vary between development branches. `default.project.json` is the source of truth for how local files are mapped into Roblox Studio.
 
-No open-source license has been selected at this time.
+## External code, libraries, APIs, and assets
 
----
+| Dependency/source | How it is used | Link |
+| --- | --- | --- |
+| Roblox engine and Luau | Game runtime, scripting, physics, rendering, and UI | https://create.roblox.com/docs/luau |
+| Roblox DataStoreService | Intended persistent player progression | https://create.roblox.com/docs/cloud-services/data-stores |
+| Roblox TweenService | Robot movement and visual/UI animations | https://create.roblox.com/docs/reference/engine/classes/TweenService |
+| Rojo | Synchronizes local project files into Studio | https://rojo.space/ |
+| Rokit | Manages local Roblox-development tools | https://github.com/rojo-rbx/rokit |
+| Wally | Installs Luau packages | https://wally.run/ |
+| React Luau / ReactRoblox | Component-based dock and interface | https://github.com/jsdotlua/react-lua |
 
-*CodeHarvest is developed as an individual university software engineering project.*
+The game logic, restricted language, farming economy, and bot-management systems are implemented in project Luau files. No external dataset is required for the gameplay described above. Custom drone/crop meshes and any imported Roblox assets should be credited individually here if they were created by someone else (include Creator Store/asset links and license information). Generated concept art is not the same as a shipped game asset; include it only if actually used in the project.
+
+## How LLMs were used
+
+**Primary assistant:** OpenAI **ChatGPT** (models used during development varied across sessions).
+
+ChatGPT assisted with:
+
+- Breaking the initial idea into requirements, development phases, and concrete tasks.
+- Designing the farm, multi-bot, economy, interpreter, and persistence architecture.
+- Drafting Luau modules, React Luau UI components, scripts, and documentation.
+- Debugging integration problems using Studio Output and terminal logs.
+- Creating gameplay examples, test checklists, and release-readiness materials.
+
+**What worked:** It accelerated prototyping, helped explain unfamiliar Roblox APIs, and offered an iterative approach to implementing features. It was particularly useful for generating first drafts and translating errors into specific fixes.
+
+**What did not work:** Some generated packages assumed incorrect folder layouts or contained integration mistakes. For example, the multi-bot editor installation required repairing a missing factory module and a mismatched function name. Several UI dock buttons initially lacked working connections to older interfaces. These issues were found through hands-on testing rather than from generated code alone.
+
+**What I would change:** Provide the assistant with the current repository files before requesting changes; prefer smaller patches over large file replacements; keep changes on feature branches; introduce repeatable automated tests earlier; and verify persistence, multiplayer behavior, and performance before declaring a feature complete.
+
+**Expected future use:** Continue using LLMs as an assistant for design, debugging, and documentation while treating generated code as code that requires review, testing, and version control—not as automatically correct output.
+
+## Testing and release
+
+At minimum, the final demonstration should cover:
+
+1. One bot planting crops via a player-written program.
+2. Another bot harvesting ready crops and earning coins.
+3. Purchasing and using an upgrade or farm expansion.
+4. Two players having independent farms and currency.
+5. Saving, leaving, and rejoining to confirm persisted progress (when the persistence test passes).
+
+**Release status:** Do not treat the game as fully release-verified until the persistence, concurrency, security, and multiplayer checks have been completed and recorded.
